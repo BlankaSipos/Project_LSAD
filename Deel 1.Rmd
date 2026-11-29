@@ -10,7 +10,7 @@ library(ggrepel)     # labels in plots die elkaar niet overlappen
 library(car)         # vif() om multicollineariteit te checken
 
 set.seed(42)                        # zelfde "toeval" bij elke run -> reproduceerbaar
-DATA_DIR <- "C:/Users/oxano/OneDrive/Bureaublad/LSA_proteomics/data"                     # <<< PAS AAN: map waar je 3 CSV-bestanden staan
+DATA_DIR <- "."                   # <<< PAS AAN: map waar je 3 CSV-bestanden staan
 dir.create("figures", showWarnings = FALSE)   # map waar je figuren in worden bewaard
 theme_set(theme_bw(base_size = 13)) # nette, rustige plotstijl voor alle figuren
 kleur_leeftijd <- c(Young = "#1b9e77", Older = "#d95f02")  # kleurenblind-vriendelijke kleuren
@@ -28,10 +28,9 @@ kleur_leeftijd <- c(Young = "#1b9e77", Older = "#d95f02")  # kleurenblind-vriend
 
 ```{r p1_load}
 # read_csv leest een csv-bestand in. show_col_types = FALSE houdt de uitvoer rustig.
-ann  <- read_csv("data/protein_annotation.csv", show_col_types = FALSE)    	# info per eiwit
-meta <- read_csv("data/sample_metadata.csv", show_col_types = FALSE)     	# info per sample
-npx  <- read_csv("data/proteins_npx_raw.csv", show_col_types = FALSE)   #eiwitmetingen
-
+ann  <- read_csv(file.path(DATA_DIR, "protein_annotation.csv"), show_col_types = FALSE)  # info per eiwit
+meta <- read_csv(file.path(DATA_DIR, "sample_metadata.csv"),    show_col_types = FALSE)  # info per sample
+npx  <- read_csv(file.path(DATA_DIR, "proteins_npx_raw.csv"),   show_col_types = FALSE)  # eiwitmetingen
 
 # Verander de kolomnamen -> makkelijker voor interpretatie
 meta <- meta |>
@@ -131,7 +130,7 @@ meta$glucose_verdacht <- !is.na(meta$chem.glucose) & meta$chem.glucose < 50   # 
 
 # 5c. Snelle controle van alle laboratoriumwaarden (minimum en maximum per variabele)
 meta |>
-  select(starts_with("chem."), starts_with("bc."), starts_with("lip."), infl.hs_crp, infl.esr) |>
+  select(starts_with("chem."), starts_with("bc."), starts_with("lip."), crp, infl.esr) |>
   pivot_longer(everything(), names_to = "variabele", values_to = "waarde") |>
   group_by(variabele) |>
   summarise(minimum = min(waarde, na.rm = TRUE), mediaan = median(waarde, na.rm = TRUE),
@@ -180,11 +179,11 @@ sum(rowSums(is.na(npx_mat)) > 0)          # aantal samples met minstens 1 NA
 
 # Plaatje: alleen eiwitten met NA, samples gesorteerd per batch
 na_eiwitten <- names(na_per_eiwit[na_per_eiwit > 0])
-volgorde    <- meta |> arrange(batch, plate) |> pull(sample_kit_id)
+volgorde    <- meta |> arrange(batch, plate) |> pull(sample_id)
 
 na_lang <- as_tibble(is.na(npx_mat[volgorde, na_eiwitten]), rownames = "sample") |>
   pivot_longer(-sample, names_to = "eiwit", values_to = "mist") |>      # lang formaat voor ggplot
-  left_join(meta |> select(sample = sample_kit_id, batch), by = "sample") |>
+  left_join(meta |> select(sample = sample_id, batch), by = "sample") |>
   mutate(sample = factor(sample, levels = volgorde))
 
 fig_missing <- ggplot(na_lang, aes(sample, eiwit, fill = mist)) +
@@ -369,7 +368,7 @@ r2_tabel(pca_voor)
 
 **Wat zie je?**
 
-- De samples clusteren vooral op **batch**: bij mij verklaart batch ongeveer 67% van PC1.
+- De samples clusteren vooral op **batch**: batch verklaart ongeveer 67% van PC1.
 - Leeftijdsgroep verklaart op PC1 bijna niets (ongeveer 1%).
 - Conclusie: **techniek domineert**, dus we moeten corrigeren.
 

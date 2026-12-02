@@ -90,7 +90,10 @@ round(confint(m0)[c("age_groupOlder", "log2_crp", "sexMale", "cmvPositive"), ], 
 
 # Model met interactie leeftijdsgroep x CMV
 m1 <- lm(score ~ age_group * cmv + log2_crp + sex + batch, data = d)
-anova(m0, m1)                         # F-toets: voegt de interactie iets toe?
+summary(m1)
+
+# Multi-way ANOVA (zonder en met interactie)
+anova(m0,m1)                         # F-toets: voegt de interactie iets toe?
 
 # Effect in "standaarddeviaties van de score" (effectgrootte)
 coef(m0)["age_groupOlder"] / sd(d$score)

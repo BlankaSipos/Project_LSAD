@@ -1,0 +1,920 @@
+# DEEL 4 – Machine learning (uitgebreide versie)
+
+<span style="color:#0b6ebd">**Legenda:** tekst in blauw is nieuw of aangepast t.o.v. de vorige `Deel_4.Rmd`. In code-chunks staan nieuwe of gewijzigde regels met `# <<< NIEUW` of `# <<< GEWIJZIGD`. Alle figuurlabels en tabelkolommen die in het verslag kunnen komen zijn in het Engels. Getallen in de tekst die uit de vorige versie komen, moeten na het draaien opnieuw gecontroleerd worden.</span>
+
+<span style="color:#0b6ebd">**Wat is er toegevoegd uit de les (Part 1, Part 2 en notebooks 1 tot 5):**
+(1) split vóór alle preprocessing die uit de data leert (batch-mediaan nu alleen uit train); (2) baseline met de meerderheidsklasse; (3) vergelijking van train- en testprestatie om overfitting te zien, plus een leercurve over het aantal eiwitten; (4) Ridge naast LASSO (L2 naast L1); (5) random forest met hyperparameters gekozen via kruisvalidatie per persoon; (6) gradient boosting (XGBoost); (7) PCA als preprocessing en PCA/UMAP/t-SNE als verkenning; (8) betrouwbaarheidsintervallen via bootstrap over personen; (9) permutation importance op de testset en een model zonder de top-eiwitten; (10) foutenanalyse; (11) herhaalde splits met verschillende seeds; (12) het model opslaan.</span>
+
+## Stap 4.0 – Setup
+
+<span style="color:#0b6ebd">**Nieuw:** dit document laadt zijn eigen pakketten en data, zodat het ook los draait. `donor` wordt een tekstvariabele, zodat indexeren op persoon nooit per ongeluk op factorcodes gebeurt.</span>
+
+```{r p4_setup}
+library(tidyverse)
+library(glmnet)
+library(pROC)
+library(ranger)
+library(ggrepel)
+
+dat  <- readRDS("data_clean.rds")                 # schone data uit Deel 1
+X    <- dat$X
+meta <- dat$meta
+meta$donor <- as.character(meta$donor)            # <<< NIEUW
+dir.create("figures", showWarnings = FALSE)
+dir.create("models",  showWarnings = FALSE)
+stopifnot(identical(rownames(X), meta$sample_id)) # <<< NIEUW: rijen van X en meta staan in dezelfde volgorde
+
+# Hulpfunctie: AUC met vaste volgorde (Young = negatief, Older = positief)   # <<< NIEUW
+auc_fun <- function(y, p) {
+  as.numeric(pROC::auc(pROC::roc(y, as.numeric(p), levels = c("Young", "Older"),
+                                 direction = "<", quiet = TRUE)))
+}
+```
+
+## Stap 4.1 – Wat voorspellen we, en waarom?
+
+**Uitkomst:** leeftijdsgroep (Young of Older). Dit is **classificatie**.
+
+**Waarom classificatie en geen regressie op leeftijd?** Leeftijd is bimodaal (25 tot 37 en 55 tot 67 jaar). Een regressie zou eigenlijk alleen de groep voorspellen.
+
+**Wat eist de rubric voor Part 4?**
+
+- Een **logistische regressie (LR)** moet erbij zitten.
+- Feature-verdelingen bekijken en goed normaliseren.
+- Features ranken op basis van modelparameters.
+- Modellen met **minder features** fitten.
+- **Meerdere algoritmes**.
+- Evaluatie op een testset met **meerdere metrics**, en vergelijkende **figuren**.
+
+Onze modellen:
+
+1. **LR met 3 eiwitten** (weinig features).
+2. **LR met 10 eiwitten** (weinig features).
+3. **LASSO logistische regressie** met alle eiwitten (kiest zelf een klein aantal).
+4. <span style="color:#0b6ebd">**Ridge logistische regressie** met alle eiwitten (L2-straf, alle eiwitten blijven in het model).</span>
+5. **Random forest** met alle eiwitten.
+6. **Random forest met 10 eiwitten** (weinig features).
+7. <span style="color:#0b6ebd">**XGBoost** (gradient boosting) met alle eiwitten (optioneel, vereist het pakket `xgboost`).</span>
+8. <span style="color:#0b6ebd">**PCA + LR**: logistische regressie op de eerste hoofdcomponenten.</span>
+9. **Controlemodel**: alleen batch. Dit toont of een model stiekem op batch leert.
+
+<span style="color:#0b6ebd">**Baseline:** een "model" dat altijd de grootste groep voorspelt. Elk model moet daar duidelijk boven zitten (zie de les: dit is het eerste wat je naast je resultaten zet).</span>
+
+## Stap 4.2 – Train en test splitsen (op persoonsniveau!)
+
+<span style="color:#0b6ebd">**Gewijzigd:** deze stap staat nu vóór de batchcorrectie. De les zegt: alles wat uit de data leert (schalen, medianen, selectie) mag alleen op de trainingsdata gefit worden, en pas na het splitsen. De batch-mediaan leert ook uit de data, dus die komt nu in stap 4.3 alleen uit de trainingssamples.</span>
+
+**Waarom op persoon?** Elke persoon heeft tot 10 samples. Zitten samples van dezelfde persoon in train **en** test, dan herkent het model de persoon en lijkt het te goed. Daarom gaat een persoon helemaal naar train of helemaal naar test: ongeveer 70% train en 30% test, per groep evenredig.
+
+<span style="color:#0b6ebd">**Validatie:** in plaats van één vaste validatieset gebruiken we **5-voudige kruisvalidatie per persoon** in de trainingsdata (zie de les: één validatieset kan door toeval het verkeerde model aanwijzen). De folds zijn nu ook per leeftijdsgroep evenredig verdeeld en worden voor alle modellen hergebruikt.</span>
+
+```{r p4_split}
+set.seed(42)
+personen <- meta |> distinct(donor, age_group)               # 1 rij per persoon
+test_personen <- personen |>
+  group_by(age_group) |>
+  slice_sample(prop = 0.3) |>                                # 30% per groep
+  pull(donor)
+is_test <- meta$donor %in% test_personen                     # TRUE = sample hoort bij testpersoon
+
+y_all      <- meta$age_group
+y_train    <- y_all[!is_test];  y_test <- y_all[is_test]
+meta_train <- meta[!is_test, ]; meta_test <- meta[is_test, ]
+stopifnot(length(intersect(meta_train$donor, meta_test$donor)) == 0)   # <<< NIEUW: geen persoon in beide sets
+
+# Overzicht van de sets
+tibble(set     = c("train", "test"),
+       persons = c(n_distinct(meta_train$donor), n_distinct(meta_test$donor)),
+       samples = c(nrow(meta_train), nrow(meta_test)),
+       n_Young = c(sum(y_train == "Young"), sum(y_test == "Young")),
+       n_Older = c(sum(y_train == "Older"), sum(y_test == "Older")))
+
+# Folds per persoon, evenredig per leeftijdsgroep   # <<< GEWIJZIGD (stratified)
+persoon_folds <- meta_train |>
+  distinct(donor, age_group) |>
+  group_by(age_group) |>
+  mutate(fold = sample(rep(1:5, length.out = n()))) |>
+  ungroup()
+foldid <- persoon_folds$fold[match(meta_train$donor, persoon_folds$donor)]
+table(foldid, y_train)                                       # elke fold heeft beide groepen
+```
+
+## Stap 4.3 – Data voorbereiden: batch centreren (alleen op train)
+
+**Wat doen we?** We centreren elk eiwit per batch.
+
+**Waarom?** Batch is het grootste technische effect, en deels vermengd met leeftijdsgroep. Een model kan "stiekem" batch leren als stand-in voor leeftijd. Centreren per batch gebruikt **geen uitkomstlabels**.
+
+<span style="color:#0b6ebd">**Gewijzigd:** de batch-mediaan wordt nu berekend op de **trainingssamples** van die batch en daarna toegepast op train en test. Zo komt er geen informatie uit de testset in de voorbereiding. De check hieronder laat ook zien of personen in meerdere batches voorkomen (belangrijk voor stap 4.16).</span>
+
+```{r p4_prepare}
+# Eiwitnamen veilig maken voor modelformules (haakjes of streepjes worden punten)
+x_raw <- X
+colnames(x_raw) <- make.names(colnames(x_raw), unique = TRUE)
+
+# Komen personen in meerdere batches voor?   # <<< NIEUW
+meta |> group_by(donor) |> summarise(n_batches = n_distinct(batch), .groups = "drop") |> count(n_batches)
+
+# Per batch de mediaan per eiwit, alleen uit trainingssamples   # <<< GEWIJZIGD
+batch_mediaan <- map(levels(meta$batch), function(b) {
+  apply(x_raw[meta$batch == b & !is_test, , drop = FALSE], 2, median)
+}) |> set_names(levels(meta$batch))
+
+x_all <- x_raw
+for (b in levels(meta$batch)) {
+  i <- meta$batch == b
+  x_all[i, ] <- sweep(x_raw[i, , drop = FALSE], 2, batch_mediaan[[b]])
+}
+stopifnot(!anyNA(x_all))
+
+x_train <- x_all[!is_test, ]
+x_test  <- x_all[is_test, ]
+```
+
+## Stap 4.4 – Feature-verdelingen bekijken en normaliseren
+
+**Wat doen we?** We kijken naar de verdeling van de eiwitten en standaardiseren ze (gemiddelde 0, SD 1).
+
+**Waarom?**
+
+- Logistische regressie, LASSO, Ridge, PCA en coëfficiënt-vergelijking werken pas goed als alle eiwitten op dezelfde schaal staan.
+- We berekenen gemiddelde en SD **alleen op de trainingsdata** en gebruiken die ook voor de testdata. Berekenen we ze op alle data, dan lekt informatie uit de test naar het model.
+- <span style="color:#0b6ebd">Standaardiseren (gemiddelde 0, SD 1) is een goede standaardkeuze voor modellen die gevoelig zijn voor schaal. Min-max schalen is gevoeliger voor uitschieters, omdat de uitschieters het bereik bepalen. Boomgebaseerde modellen (random forest, XGBoost) hebben geen schaling nodig: schalen verandert de volgorde van de samples niet, dus de splitsingen blijven hetzelfde.</span>
+
+```{r p4_normalize}
+# Scheefheid (skewness): 0 = symmetrisch
+skew <- function(v) mean((v - mean(v))^3) / sd(v)^3
+
+fig_p4_dist <- tibble(SD = apply(x_train, 2, sd), Skewness = apply(x_train, 2, skew)) |>
+  pivot_longer(everything(), names_to = "measure", values_to = "value") |>
+  ggplot(aes(value)) + geom_histogram(bins = 50, fill = "steelblue", colour = "white") +
+  facet_wrap(~ measure, scales = "free") +
+  labs(x = NULL, y = "Number of proteins",
+       title = "Distribution of proteins in the training data (before standardization)")
+fig_p4_dist
+
+# Standaardiseren met train-gemiddelde en train-SD
+mu <- colMeans(x_train)
+s  <- apply(x_train, 2, sd)
+x_train_s <- sweep(sweep(x_train, 2, mu), 2, s, "/")
+x_test_s  <- sweep(sweep(x_test,  2, mu), 2, s, "/")
+
+range(colMeans(x_train_s))          # rond 0
+range(apply(x_train_s, 2, sd))      # precies 1
+
+# Voor en na standaardiseren voor 20 willekeurige eiwitten   # <<< NIEUW (zoals in notebook 1)
+voorbeeld <- sample(colnames(x_train), 20)
+fig_p4_box <- bind_rows(
+    as_tibble(x_train[, voorbeeld])   |> mutate(stage = "Before standardization"),
+    as_tibble(x_train_s[, voorbeeld]) |> mutate(stage = "After standardization")) |>
+  pivot_longer(-stage, names_to = "protein", values_to = "value") |>
+  mutate(stage = factor(stage, levels = c("Before standardization", "After standardization"))) |>
+  ggplot(aes(value, protein)) + geom_boxplot(outlier.size = 0.6) +
+  facet_wrap(~ stage, scales = "free_x") +
+  labs(x = "NPX (batch-centred)", y = NULL, title = "20 random proteins before and after standardization")
+fig_p4_box
+```
+
+**Wat moet je zien?** De meeste eiwitten zijn redelijk symmetrisch; een paar zijn scheef. Dat is oké voor LR, LASSO en Ridge, en bomen hebben er geen last van. Na standaardiseren zijn gemiddelde en SD overal 0 en 1. Vul in het verslag de eiwitten in die bij jullie het scheefst zijn.
+
+## Stap 4.5 – Verkennen met dimensiereductie (PCA, UMAP, t-SNE)
+
+<span style="color:#0b6ebd">**Nieuw (notebook 4 en Part 2):** dimensiereductie is **unsupervised**: de labels gebruiken we alleen achteraf om de punten te kleuren. Het helpt om te zien of de groepen scheidbaar zijn en of batch een rol speelt, vóór je een model bouwt. We gebruiken alleen de trainingsdata.</span>
+
+<span style="color:#0b6ebd">**Let op bij het interpreteren (les):** PCA is lineair en laat vooral de globale structuur zien. t-SNE en UMAP bewaren vooral lokale structuur: de grootte van een cluster en de afstand tussen clusters zijn niet betrouwbaar, en de plot hangt af van perplexity of `n_neighbors`. Gebruik ze om te verkennen, niet als bewijs.</span>
+
+```{r p4_explore}
+pca_expl <- prcomp(x_train_s, center = FALSE, scale. = FALSE)
+var_expl <- pca_expl$sdev^2 / sum(pca_expl$sdev^2)
+round(100 * var_expl[1:5], 1)                  # % variantie per component
+which(cumsum(var_expl) >= 0.9)[1]              # aantal componenten voor 90% van de variantie
+
+pc_tabel <- as_tibble(pca_expl$x[, 1:2]) |>
+  mutate(age_group = y_train, batch = meta_train$batch)
+
+fig_p4_pca_age <- ggplot(pc_tabel, aes(PC1, PC2, colour = age_group)) +
+  geom_point(alpha = 0.7) +
+  scale_colour_manual(values = c(Young = "#1b9e77", Older = "#d95f02")) +
+  labs(x = paste0("PC1 (", round(100 * var_expl[1], 1), "%)"),
+       y = paste0("PC2 (", round(100 * var_expl[2], 1), "%)"),
+       colour = "Age group", title = "PCA of the training data: coloured by age group")
+fig_p4_pca_age
+
+fig_p4_pca_batch <- ggplot(pc_tabel, aes(PC1, PC2, colour = batch)) +
+  geom_point(alpha = 0.7) + scale_colour_brewer(palette = "Set2") +
+  labs(x = paste0("PC1 (", round(100 * var_expl[1], 1), "%)"),
+       y = paste0("PC2 (", round(100 * var_expl[2], 1), "%)"),
+       colour = "Batch", title = "PCA of the training data: coloured by batch")
+fig_p4_pca_batch
+```
+
+```{r p4_umap_tsne, eval = requireNamespace("Rtsne", quietly = TRUE) && requireNamespace("uwot", quietly = TRUE)}
+# Optioneel: alleen als de pakketten Rtsne en uwot geïnstalleerd zijn.   # <<< NIEUW
+tsne_tabel <- map_dfr(c(5, 30, 100), function(pp) {
+  set.seed(42)
+  ts <- Rtsne::Rtsne(x_train_s, perplexity = pp, pca = TRUE, check_duplicates = FALSE)
+  tibble(method = paste0("t-SNE (perplexity ", pp, ")"), D1 = ts$Y[, 1], D2 = ts$Y[, 2], age_group = y_train)
+})
+
+umap_tabel <- map_dfr(c(5, 15, 50, 100), function(nn) {
+  set.seed(42)
+  um <- uwot::umap(x_train_s, n_neighbors = nn, n_components = 2, min_dist = 0.3)
+  tibble(method = paste0("UMAP (n_neighbors ", nn, ")"), D1 = um[, 1], D2 = um[, 2], age_group = y_train)
+})
+
+fig_p4_umap_tsne <- bind_rows(tsne_tabel, umap_tabel) |>
+  mutate(method = factor(method, levels = unique(method))) |>
+  ggplot(aes(D1, D2, colour = age_group)) + geom_point(alpha = 0.7, size = 0.8) +
+  scale_colour_manual(values = c(Young = "#1b9e77", Older = "#d95f02")) +
+  facet_wrap(~ method, scales = "free", ncol = 4) +
+  labs(x = "Dimension 1", y = "Dimension 2", colour = "Age group",
+       title = "t-SNE and UMAP of the training data: effect of perplexity and n_neighbors")
+fig_p4_umap_tsne
+ggsave("figures/fig11_p4_umap_tsne.png", fig_p4_umap_tsne, width = 14, height = 6, dpi = 150)
+```
+
+**Wat moet je zien?** Als de leeftijdsgroepen in de PCA al grotendeels gescheiden zijn, verwacht je een hoge AUC. Zie je in de PCA-plot gekleurd op batch duidelijke groepen, dan is er nog een batcheffect over; dat is de reden voor het controlemodel in stap 4.12.
+
+## Stap 4.6 – Eiwitten selecteren voor de kleine modellen
+
+**Wat doen we?** We kiezen de top 3 en top 10 eiwitten met een t-toets, **alleen in de trainingsdata**.
+
+**Waarom alleen in train?** Kies je eiwitten met alle data (ook test), dan "weet" het model al iets over de test. Dan is je AUC te mooi.
+
+```{r p4_select}
+# Per eiwit: t-statistiek tussen Young en Older (alleen trainingsdata)
+t_stat <- apply(x_train_s, 2, function(v) abs(as.numeric(t.test(v ~ y_train)$statistic)))
+rang   <- names(sort(t_stat, decreasing = TRUE))     # eiwitten van sterkst naar zwakst
+top3   <- rang[1:3]
+top10  <- rang[1:10]
+top10
+```
+
+<span style="color:#0b6ebd">**Nieuw: leercurve over het aantal eiwitten (notebook 2).** De les laat zien dat een model met te veel vrijheid de trainingsdata uit het hoofd leert: de trainingsprestatie blijft stijgen, terwijl de prestatie op ongeziene data stagneert of daalt. Hier gebruiken we het aantal eiwitten als "complexiteit". De selectie van de top-k eiwitten gebeurt binnen elke fold opnieuw, zodat de validatiefold nooit meedoet aan de selectie. (De standaardisatie is op de hele trainingsset gedaan; strikt genomen hoort die ook per fold, het effect is klein.)</span>
+
+```{r p4_k_curve}
+ks <- c(1, 2, 3, 5, 10, 20, 40, 80, 160)
+
+# Hulpfuncties: t-statistiek per eiwit en LR met k eiwitten
+tstat_fun <- function(x, y) apply(x, 2, function(v) abs(as.numeric(t.test(v ~ y)$statistic)))
+lr_k <- function(x_tr, y_tr, x_va, top_k) {
+  fit <- suppressWarnings(glm(y ~ ., data = data.frame(y = y_tr, x_tr[, top_k, drop = FALSE]), family = binomial))
+  list(train = as.numeric(fitted(fit)),
+       valid = suppressWarnings(as.numeric(predict(fit, newdata = data.frame(x_va[, top_k, drop = FALSE]), type = "response"))))
+}
+
+# Validatie-AUC per fold (selectie binnen de fold)
+cv_k <- map_dfr(1:5, function(f) {
+  tr <- foldid != f
+  rang_f <- names(sort(tstat_fun(x_train_s[tr, ], y_train[tr]), decreasing = TRUE))
+  map_dfr(ks, function(k) {
+    p <- lr_k(x_train_s[tr, ], y_train[tr], x_train_s[!tr, ], rang_f[1:k])$valid
+    tibble(fold = f, k = k, AUC = auc_fun(y_train[!tr], p))
+  })
+})
+
+# Train-AUC (model gefit op alle trainingsdata)
+train_k <- map_dfr(ks, function(k) {
+  p <- lr_k(x_train_s, y_train, x_train_s, rang[1:k])$train
+  tibble(k = k, AUC = auc_fun(y_train, p))
+})
+
+curve_k <- bind_rows(
+  train_k |> mutate(set = "Training"),
+  cv_k |> group_by(k) |> summarise(AUC = mean(AUC), .groups = "drop") |> mutate(set = "Cross-validation"))
+
+fig_p4_kcurve <- ggplot(curve_k, aes(k, AUC, colour = set)) +
+  geom_line() + geom_point(size = 2) +
+  scale_x_log10(breaks = ks) +
+  scale_colour_manual(values = c(Training = "grey40", `Cross-validation` = "#d95f02")) +
+  labs(x = "Number of proteins in the logistic regression (log scale)", y = "AUC", colour = NULL,
+       title = "Training vs cross-validated AUC for increasing model complexity")
+fig_p4_kcurve
+ggsave("figures/fig12_p4_kcurve.png", fig_p4_kcurve, width = 8, height = 5, dpi = 150)
+```
+
+**Wat moet je zien?** Het verschil tussen de twee lijnen is het overfitting-gat. Blijft de validatielijn naast de trainlijn hoog, dan is deze taak makkelijk en is een klein model al genoeg. Daalt de validatielijn bij veel eiwitten, dan overfit de ongestrafte LR. Dat is de reden om LASSO en Ridge te gebruiken. Beschrijf in het verslag wat jullie zien.
+
+## Stap 4.7 – Model 1 en 2: logistische regressie (LR)
+
+**Wat doen we?** `glm` met `family = binomial`.
+
+**Waarom?**
+
+- De uitkomst is binair.
+- LR is eenvoudig en goed te interpreteren.
+- Met alle 1395 eiwitten zou gewone LR niet werken (meer eiwitten dan nuttige samples), daarom gebruiken we **een klein aantal** eiwitten.
+
+```{r p4_lr}
+# LR met 3 eiwitten
+d_lr3 <- data.frame(y = y_train, x_train_s[, top3])
+fit_lr3 <- glm(y ~ ., data = d_lr3, family = binomial)
+p_lr3       <- predict(fit_lr3, newdata = data.frame(x_test_s[, top3]), type = "response")   # kans op "Older"
+p_lr3_train <- as.numeric(fitted(fit_lr3))                                                   # <<< NIEUW (voor train vs test)
+
+# LR met 10 eiwitten
+d_lr10 <- data.frame(y = y_train, x_train_s[, top10])
+fit_lr10 <- glm(y ~ ., data = d_lr10, family = binomial)
+p_lr10       <- predict(fit_lr10, newdata = data.frame(x_test_s[, top10]), type = "response")
+p_lr10_train <- as.numeric(fitted(fit_lr10))
+
+# Ranking van de eiwitten op de modelparameters (odds ratio per 1 SD)
+ci <- exp(confint.default(fit_lr10))                  # 95% BI (Wald)
+lr_tabel <- tibble(protein = names(coef(fit_lr10))[-1],
+                   OR      = exp(coef(fit_lr10))[-1],
+                   ci_low  = ci[-1, 1],
+                   ci_high = ci[-1, 2]) |>
+  arrange(desc(abs(log(OR))))
+lr_tabel
+
+fig_p4_lr <- ggplot(lr_tabel, aes(OR, reorder(protein, abs(log(OR))))) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  geom_pointrange(aes(xmin = ci_low, xmax = ci_high)) +
+  scale_x_log10() +
+  labs(x = "Odds ratio per 1 SD higher protein (log scale, 95% CI)", y = NULL,
+       title = "Logistic regression with 10 proteins: which proteins weigh most?")
+fig_p4_lr
+```
+
+**Hoe lees je dit?**
+
+- Een **odds ratio (OR)** boven 1 betekent: hoger eiwit = grotere kans op Older. Onder 1 = kleinere kans.
+- Omdat alle eiwitten gestandaardiseerd zijn, kun je de OR's onderling vergelijken. Hoe verder van 1, hoe belangrijker.
+- Soms krijg je de waarschuwing "fitted probabilities numerically 0 or 1". Dan is de scheiding bijna perfect. Dat is niet erg, maar noem het in het verslag.
+- <span style="color:#0b6ebd">Zijn de eiwitten onderling sterk gecorreleerd, dan kunnen de OR's instabiel worden en brede betrouwbaarheidsintervallen krijgen. Dat is een reden voor regularisatie (volgende stap).</span>
+
+## Stap 4.8 – Model 3 en 4: LASSO en Ridge
+
+**Wat doen we?** LR met een straf op grote coëfficiënten. LASSO (L1) zet onbelangrijke eiwitten op exact 0. <span style="color:#0b6ebd">Ridge (L2) verkleint alle coëfficiënten maar houdt alle eiwitten in het model.</span>
+
+**Waarom?**
+
+- Ze gebruiken **alle** eiwitten. LASSO houdt er maar een paar over (automatische selectie).
+- Ze kunnen goed overweg met sterk samenhangende eiwitten. <span style="color:#0b6ebd">LASSO kiest dan vaak één uit een groepje; Ridge verdeelt het gewicht over het hele groepje.</span>
+- De sterkte van de straf (lambda) kiezen we met kruisvalidatie in de trainingsdata. De folds zijn **per persoon**, om lekken te voorkomen.
+- `lambda.1se` kiest het eenvoudigste model dat bijna even goed is. Dat geeft nog minder eiwitten.
+- <span style="color:#0b6ebd">Zie de les: te weinig regularisatie geeft overfitting, te veel geeft underfitting. De grafiek van AUC tegen lambda laat dat zien.</span>
+
+```{r p4_lasso}
+cv_lasso <- cv.glmnet(x_train_s, y_train, family = "binomial", alpha = 1,
+                      type.measure = "auc", foldid = foldid)
+cv_ridge <- cv.glmnet(x_train_s, y_train, family = "binomial", alpha = 0,       # <<< NIEUW
+                      type.measure = "auc", foldid = foldid)
+
+par(mfrow = c(1, 2))                       # AUC tegen lambda: zie je waar het model goed genoeg is?
+plot(cv_lasso); title("LASSO (L1)", line = 2.5)
+plot(cv_ridge); title("Ridge (L2)", line = 2.5)
+par(mfrow = c(1, 1))
+
+p_lasso       <- as.numeric(predict(cv_lasso, newx = x_test_s,  s = "lambda.1se", type = "response"))
+p_lasso_train <- as.numeric(predict(cv_lasso, newx = x_train_s, s = "lambda.1se", type = "response"))   # <<< NIEUW
+p_ridge       <- as.numeric(predict(cv_ridge, newx = x_test_s,  s = "lambda.1se", type = "response"))   # <<< NIEUW
+p_ridge_train <- as.numeric(predict(cv_ridge, newx = x_train_s, s = "lambda.1se", type = "response"))
+
+# Welke eiwitten zijn gekozen door LASSO? (coëfficiënt is niet 0)
+b_lasso <- as.matrix(coef(cv_lasso, s = "lambda.1se"))[-1, 1]
+lasso_tabel <- tibble(protein = names(b_lasso), coef = b_lasso) |>
+  filter(coef != 0) |>
+  arrange(desc(abs(coef)))
+nrow(lasso_tabel)                                # aantal gekozen eiwitten
+head(lasso_tabel, 10)
+
+fig_p4_lasso <- lasso_tabel |> slice_head(n = 15) |>
+  ggplot(aes(coef, reorder(protein, abs(coef)), fill = coef > 0)) +
+  geom_col() +
+  scale_fill_manual(values = c("TRUE" = "#d95f02", "FALSE" = "#1b9e77"), guide = "none") +
+  labs(x = "Coefficient (log-odds of Older, per 1 SD)", y = NULL, title = "LASSO: top 15 proteins")
+fig_p4_lasso
+
+# Ridge: top 15 op absolute coëfficiënt   # <<< NIEUW
+b_ridge <- as.matrix(coef(cv_ridge, s = "lambda.1se"))[-1, 1]
+ridge_tabel <- tibble(protein = names(b_ridge), coef = b_ridge) |> arrange(desc(abs(coef)))
+fig_p4_ridge <- ridge_tabel |> slice_head(n = 15) |>
+  ggplot(aes(coef, reorder(protein, abs(coef)), fill = coef > 0)) +
+  geom_col() +
+  scale_fill_manual(values = c("TRUE" = "#d95f02", "FALSE" = "#1b9e77"), guide = "none") +
+  labs(x = "Coefficient (log-odds of Older, per 1 SD)", y = NULL, title = "Ridge: top 15 proteins")
+fig_p4_ridge
+
+# Overlap tussen de top 15 van LASSO en Ridge
+intersect(head(lasso_tabel$protein, 15), head(ridge_tabel$protein, 15))
+```
+
+## Stap 4.9 – Model 5 en 6: random forest
+
+**Wat doen we?** Een random forest met alle eiwitten, en een met alleen de top 10.
+
+**Waarom?**
+
+- Het is een **ander soort algoritme** dan LR: niet-lineair, en het vindt zelf wisselwerkingen.
+- Het is een goede vergelijking voor de lineaire modellen. Zo voldoe je aan de eis van meerdere algoritmes.
+- `probability = TRUE` geeft kansen in plaats van alleen een klasse.
+- `importance = "permutation"` meet hoeveel slechter het model wordt als je één eiwit door elkaar husselt: een eerlijke maat voor belang.
+- <span style="color:#0b6ebd">**Nieuw: hyperparameters.** In de les worden hyperparameters met kruisvalidatie gekozen, niet op de testset. We tunen `mtry` (aantal eiwitten per splitsing) en `min.node.size` (minimale bladgrootte; groter = eenvoudiger bomen) met kruisvalidatie per persoon. De "out-of-bag" fout van ranger is hier niet geschikt, omdat samples van dezelfde persoon in verschillende bomen zowel in als uit de bootstrap zitten en de schatting dan te mooi wordt.</span>
+
+```{r p4_rf_tune}
+p_feat  <- ncol(x_train_s)
+rf_grid <- expand_grid(mtry = c(round(sqrt(p_feat)), 100, 300),        # <<< NIEUW
+                       min.node.size = c(1, 5, 20))
+
+rf_cv <- pmap_dfr(rf_grid, function(mtry, min.node.size) {
+  aucs <- map_dbl(1:5, function(f) {
+    tr  <- foldid != f
+    fit <- ranger(y ~ ., data = data.frame(y = y_train[tr], x_train_s[tr, ]),
+                  num.trees = 300, mtry = mtry, min.node.size = min.node.size,
+                  probability = TRUE, seed = 42)
+    p <- predict(fit, data = data.frame(x_train_s[!tr, ]))$predictions[, "Older"]
+    auc_fun(y_train[!tr], p)
+  })
+  tibble(mtry = mtry, min.node.size = min.node.size, cv_AUC = mean(aucs))
+})
+rf_cv |> arrange(desc(cv_AUC))
+
+fig_p4_rf_tune <- ggplot(rf_cv, aes(factor(min.node.size), cv_AUC, colour = factor(mtry), group = factor(mtry))) +
+  geom_line() + geom_point(size = 2) +
+  labs(x = "min.node.size", y = "Cross-validated AUC", colour = "mtry",
+       title = "Random forest: hyperparameter tuning with person-level cross-validation")
+fig_p4_rf_tune
+
+rf_beste <- rf_cv |> slice_max(cv_AUC, n = 1, with_ties = FALSE)
+rf_beste
+```
+
+**Let op:** zijn de verschillen tussen de combinaties heel klein (bijvoorbeeld in de derde decimaal), dan maakt de keuze praktisch niets uit. Neem dan gerust de beste, maar noem in het verslag dat het verschil klein is.
+
+```{r p4_rf}
+d_train <- data.frame(y = y_train, x_train_s)
+
+rf_all <- ranger(y ~ ., data = d_train, num.trees = 500, probability = TRUE,
+                 mtry = rf_beste$mtry, min.node.size = rf_beste$min.node.size,     # <<< GEWIJZIGD (getuned)
+                 importance = "permutation", seed = 42)
+p_rf_all       <- predict(rf_all, data = data.frame(x_test_s))$predictions[, "Older"]
+p_rf_all_train <- predict(rf_all, data = data.frame(x_train_s))$predictions[, "Older"]   # <<< NIEUW
+
+rf_10 <- ranger(y ~ ., data = d_train[, c("y", top10)], num.trees = 500, probability = TRUE, seed = 42)
+p_rf_10       <- predict(rf_10, data = data.frame(x_test_s[, top10]))$predictions[, "Older"]
+p_rf_10_train <- predict(rf_10, data = data.frame(x_train_s[, top10]))$predictions[, "Older"]
+
+# Belangrijkste eiwitten volgens de random forest
+rf_tabel <- tibble(protein = names(rf_all$variable.importance), importance = rf_all$variable.importance) |>
+  arrange(desc(importance))
+fig_p4_rf <- rf_tabel |> slice_head(n = 15) |>
+  ggplot(aes(importance, reorder(protein, importance))) +
+  geom_col(fill = "steelblue") +
+  labs(x = "Permutation importance (out-of-bag)", y = NULL, title = "Random forest: top 15 proteins")
+fig_p4_rf
+
+# Welke eiwitten staan in de top 15 van LASSO én random forest?
+intersect(head(lasso_tabel$protein, 15), head(rf_tabel$protein, 15))
+```
+
+## Stap 4.10 – Model 7: XGBoost (gradient boosting)
+
+<span style="color:#0b6ebd">**Nieuw (Part 2 en notebook 5):** een random forest bouwt veel diepe bomen onafhankelijk van elkaar en middelt ze. Gradient boosting bouwt veel **ondiepe** bomen na elkaar, waarbij elke nieuwe boom de fouten van de vorige herstelt (met een kleine `learning_rate`). We tunen de diepte van de bomen met kruisvalidatie per persoon. Deze stap draait alleen als het pakket `xgboost` geïnstalleerd is.</span>
+
+```{r p4_xgb, eval = requireNamespace("xgboost", quietly = TRUE)}
+y01_train <- as.numeric(y_train == "Older")
+
+xgb_params <- function(md) list(objective = "binary:logistic", max_depth = md, eta = 0.1, seed = 42)
+
+xgb_cv <- map_dfr(c(1, 2, 3, 6), function(md) {
+  aucs <- map_dbl(1:5, function(f) {
+    tr  <- foldid != f
+    fit <- xgboost::xgb.train(params = xgb_params(md),
+                              data = xgboost::xgb.DMatrix(x_train_s[tr, ], label = y01_train[tr]),
+                              nrounds = 200, verbose = 0)
+    p <- predict(fit, xgboost::xgb.DMatrix(x_train_s[!tr, ]))
+    auc_fun(y_train[!tr], p)
+  })
+  tibble(max_depth = md, cv_AUC = mean(aucs))
+})
+xgb_cv
+
+xgb_beste <- xgb_cv |> slice_max(cv_AUC, n = 1, with_ties = FALSE) |> pull(max_depth)
+fit_xgb <- xgboost::xgb.train(params = xgb_params(xgb_beste),
+                              data = xgboost::xgb.DMatrix(x_train_s, label = y01_train),
+                              nrounds = 200, verbose = 0)
+p_xgb       <- predict(fit_xgb, xgboost::xgb.DMatrix(x_test_s))
+p_xgb_train <- predict(fit_xgb, xgboost::xgb.DMatrix(x_train_s))
+
+xgb_tabel <- as_tibble(xgboost::xgb.importance(model = fit_xgb))      # belang = "Gain"
+head(xgb_tabel, 10)
+```
+
+## Stap 4.11 – Model 8: PCA + logistische regressie
+
+<span style="color:#0b6ebd">**Nieuw (notebook 5):** PCA kan ook als preprocessing dienen: we vervangen de eiwitten door de eerste *n* hoofdcomponenten en trainen een LR op die componenten. Het aantal componenten kiezen we met kruisvalidatie per persoon, en de PCA wordt **per fold alleen op de trainingsfolds** gefit. De prijs: elke component is een mix van alle eiwitten, dus de coëfficiënten zijn niet meer per eiwit te lezen (interpreteerbaarheid gaat verloren).</span>
+
+```{r p4_pca_lr}
+n_comp_values <- c(2, 5, 10, 20, 30, 50)
+
+pca_cv <- map_dfr(1:5, function(f) {
+  tr <- foldid != f
+  pc <- prcomp(x_train_s[tr, ], center = TRUE, scale. = FALSE)
+  s_tr <- pc$x
+  s_va <- predict(pc, newdata = x_train_s[!tr, ])
+  map_dfr(n_comp_values, function(n) {
+    fit <- suppressWarnings(glm(y ~ ., data = data.frame(y = y_train[tr], s_tr[, 1:n, drop = FALSE]), family = binomial))
+    p   <- suppressWarnings(predict(fit, newdata = data.frame(s_va[, 1:n, drop = FALSE]), type = "response"))
+    tibble(fold = f, n_components = n, AUC = auc_fun(y_train[!tr], p))
+  })
+})
+pca_cv_samenvatting <- pca_cv |> group_by(n_components) |> summarise(cv_AUC = mean(AUC), .groups = "drop")
+pca_cv_samenvatting
+
+beste_n <- pca_cv_samenvatting |> slice_max(cv_AUC, n = 1, with_ties = FALSE) |> pull(n_components)
+
+pca_final  <- prcomp(x_train_s, center = TRUE, scale. = FALSE)
+s_train    <- pca_final$x[, 1:beste_n, drop = FALSE]
+s_test     <- predict(pca_final, newdata = x_test_s)[, 1:beste_n, drop = FALSE]
+fit_pca_lr <- suppressWarnings(glm(y ~ ., data = data.frame(y = y_train, s_train), family = binomial))
+p_pca       <- suppressWarnings(as.numeric(predict(fit_pca_lr, newdata = data.frame(s_test), type = "response")))
+p_pca_train <- as.numeric(fitted(fit_pca_lr))
+beste_n
+```
+
+## Stap 4.12 – Controlemodel: alleen batch
+
+**Wat doen we?** Een LR die **alleen** de batch kent.
+
+**Waarom?** Als dit model ook goed scoort, dan voorspellen de andere modellen misschien vooral batch. Onze eiwitmodellen moeten er duidelijk boven zitten.
+
+```{r p4_batch_only}
+fit_batch <- glm(y ~ batch, data = data.frame(y = y_train, batch = meta$batch[!is_test]), family = binomial)
+p_batch       <- predict(fit_batch, newdata = data.frame(batch = meta$batch[is_test]), type = "response")
+p_batch_train <- as.numeric(fitted(fit_batch))
+```
+
+## Stap 4.13 – Alle modellen evalueren op de testset
+
+**Wat doen we?** We berekenen meerdere maten voor elk model, **alleen op de testpersonen**.
+
+**Waarom meerdere maten?** Eén getal vertelt nooit het hele verhaal:
+
+- **AUC:** hoe goed scheidt het model de twee groepen, over alle drempels heen. 0,5 = gokken, 1 = perfect.
+- **Accuracy:** aandeel goed voorspeld.
+- **Sensitivity (recall):** hoeveel Older worden goed herkend.
+- **Specificity:** hoeveel Young worden goed herkend.
+- **Precision:** van wie als Older wordt voorspeld, hoeveel is echt Older.
+- **F1:** gemiddelde van precision en sensitivity.
+
+<span style="color:#0b6ebd">**Nieuw:** (1) de **baseline** (altijd de grootste groep voorspellen); (2) **train- tegenover test-AUC** om overfitting te zien; (3) **betrouwbaarheidsintervallen** voor de AUC via bootstrap over **personen** (omdat samples van één persoon niet onafhankelijk zijn, zou een bootstrap over samples te smalle intervallen geven). Kies je later welke metric belangrijk is, denk dan aan de kosten van fouten: bij screening is een gemiste positieve vaak erger dan een vals alarm, en dan weegt sensitivity zwaarder. Bij een zeer ongelijke klassenverdeling zijn AUC en F1 betrouwbaarder dan accuracy.</span>
+
+```{r p4_evaluate}
+# Hulpfunctie: alle maten voor één model (drempel 0,5)
+evalueer <- function(p, y_echt, naam) {
+  p <- as.numeric(p)
+  voorspeld <- ifelse(p > 0.5, "Older", "Young")
+  tp <- sum(voorspeld == "Older" & y_echt == "Older")
+  tn <- sum(voorspeld == "Young" & y_echt == "Young")
+  fp <- sum(voorspeld == "Older" & y_echt == "Young")
+  fn <- sum(voorspeld == "Young" & y_echt == "Older")
+  tibble(model = naam,
+         AUC = auc_fun(y_echt, p),
+         accuracy = (tp + tn) / (tp + tn + fp + fn),
+         sensitivity = tp / (tp + fn),
+         specificity = tn / (tn + fp),
+         precision = tp / (tp + fp),
+         F1 = 2 * tp / (2 * tp + fp + fn))
+}
+
+# Alle kansen op een rij (test en train)
+kansen       <- list("LR (3 proteins)"  = p_lr3,       "LR (10 proteins)" = p_lr10,
+                     "LASSO (all)"      = p_lasso,     "Ridge (all)"      = p_ridge,
+                     "Random forest (all)" = p_rf_all, "Random forest (10 proteins)" = p_rf_10)
+kansen_train <- list("LR (3 proteins)"  = p_lr3_train, "LR (10 proteins)" = p_lr10_train,
+                     "LASSO (all)"      = p_lasso_train, "Ridge (all)"    = p_ridge_train,
+                     "Random forest (all)" = p_rf_all_train, "Random forest (10 proteins)" = p_rf_10_train)
+if (exists("p_xgb")) {                                           # <<< NIEUW: alleen als xgboost gedraaid heeft
+  kansen[["XGBoost (all)"]]       <- p_xgb
+  kansen_train[["XGBoost (all)"]] <- p_xgb_train
+}
+kansen[["PCA + LR"]]                  <- p_pca;   kansen_train[["PCA + LR"]]                  <- p_pca_train
+kansen[["Batch only (control)"]]      <- p_batch; kansen_train[["Batch only (control)"]]      <- p_batch_train
+
+resultaten <- imap_dfr(kansen, ~ evalueer(.x, y_test, .y)) |>
+  mutate(model = factor(model, levels = names(kansen)))
+resultaten |> mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+# Baseline: altijd de grootste groep voorspellen   # <<< GEWIJZIGD (nu als baseline benoemd)
+baseline_acc <- max(table(y_test)) / length(y_test)
+baseline_acc
+
+# Train- tegenover test-AUC: een groot gat wijst op overfitting   # <<< NIEUW
+auc_overfit <- tibble(model     = names(kansen),
+                      AUC_train = map_dbl(kansen_train, ~ auc_fun(y_train, .x)),
+                      AUC_test  = map_dbl(kansen,       ~ auc_fun(y_test,  .x))) |>
+  mutate(gap = AUC_train - AUC_test)
+auc_overfit |> mutate(across(where(is.numeric), ~ round(.x, 3)))
+```
+
+```{r p4_bootstrap}
+# Bootstrap over personen: trek personen met teruglegging, neem al hun samples mee   # <<< NIEUW
+boot_auc <- function(p, y, donor, n_boot = 500) {
+  donor <- as.character(donor)
+  idx_per_persoon <- split(seq_along(y), donor)
+  namen <- names(idx_per_persoon)
+  replicate(n_boot, {
+    gekozen <- sample(namen, replace = TRUE)
+    i <- unlist(idx_per_persoon[gekozen], use.names = FALSE)
+    if (length(unique(y[i])) < 2) NA_real_ else auc_fun(y[i], p[i])
+  })
+}
+
+set.seed(42)
+ci_tabel <- imap_dfr(kansen, function(p, naam) {
+  b <- boot_auc(p, y_test, meta_test$donor)
+  tibble(model = naam, AUC = auc_fun(y_test, p),
+         ci_low  = quantile(b, 0.025, na.rm = TRUE),
+         ci_high = quantile(b, 0.975, na.rm = TRUE))
+}) |> mutate(model = factor(model, levels = names(kansen)))
+ci_tabel |> mutate(across(where(is.numeric), ~ round(.x, 3)))
+```
+
+<span style="color:#0b6ebd">**Modelkeuze (les):** presteren meerdere modellen even goed (hun intervallen overlappen sterk), kies dan het **eenvoudigste**: weinig eiwitten, makkelijk uit te leggen. Voor ons zou dat vermoedelijk LR met 3 tot 10 eiwitten of LASSO zijn. Onderbouw dit in het verslag met de tabel hierboven.</span>
+
+## Stap 4.14 – Figuren om de modellen te vergelijken
+
+```{r p4_figures}
+# Figuur 1: ROC-curves van alle modellen
+roc_lijst <- map(kansen, ~ pROC::roc(y_test, as.numeric(.x), levels = c("Young", "Older"), direction = "<", quiet = TRUE))
+fig_roc <- pROC::ggroc(roc_lijst, legacy.axes = TRUE) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", colour = "grey50") +
+  labs(x = "1 - specificity (false positive rate)", y = "Sensitivity (true positive rate)", colour = NULL,
+       title = "ROC curves on the test persons")
+fig_roc
+ggsave("figures/fig9_p4_roc.png", fig_roc, width = 8, height = 5.5, dpi = 150)
+
+# Figuur 2: alle maten per model, met de baseline als stippellijn bij accuracy   # <<< GEWIJZIGD
+maten_niveaus <- c("AUC", "accuracy", "sensitivity", "specificity", "precision", "F1")
+fig_maten <- resultaten |>
+  pivot_longer(-model, names_to = "metric", values_to = "value") |>
+  mutate(metric = factor(metric, levels = maten_niveaus)) |>
+  ggplot(aes(value, fct_rev(model))) +
+  geom_col(fill = "steelblue", width = 0.75) +
+  geom_vline(data = tibble(metric = factor("accuracy", levels = maten_niveaus), x = baseline_acc),
+             aes(xintercept = x), linetype = "dashed", colour = "red") +
+  facet_wrap(~ metric, nrow = 1) +
+  coord_cartesian(xlim = c(0, 1)) +
+  labs(x = "Value (red dashed line: accuracy of always predicting the largest group)", y = NULL,
+       title = "Performance of all models on the test set")
+fig_maten
+ggsave("figures/fig10_p4_metrics.png", fig_maten, width = 14, height = 5.5, dpi = 150)
+
+# Figuur 3: AUC op train en test per model (overfitting)   # <<< NIEUW
+fig_overfit <- auc_overfit |>
+  pivot_longer(c(AUC_train, AUC_test), names_to = "set", values_to = "AUC") |>
+  mutate(set = recode(set, AUC_train = "Training", AUC_test = "Test"),
+         model = factor(model, levels = rev(names(kansen)))) |>
+  ggplot(aes(AUC, model, colour = set)) +
+  geom_point(size = 3) +
+  scale_colour_manual(values = c(Training = "grey40", Test = "#d95f02")) +
+  labs(x = "AUC", y = NULL, colour = NULL, title = "Training vs test AUC: a large gap indicates overfitting")
+fig_overfit
+ggsave("figures/fig13_p4_overfit.png", fig_overfit, width = 8, height = 5, dpi = 150)
+
+# Figuur 4: AUC met 95% betrouwbaarheidsinterval (bootstrap over personen)   # <<< NIEUW
+fig_ci <- ci_tabel |>
+  ggplot(aes(AUC, fct_rev(model))) +
+  geom_pointrange(aes(xmin = ci_low, xmax = ci_high)) +
+  labs(x = "Test AUC (95% CI, bootstrap over persons)", y = NULL, title = "Test AUC with confidence intervals")
+fig_ci
+ggsave("figures/fig14_p4_auc_ci.png", fig_ci, width = 8, height = 5, dpi = 150)
+
+# Figuur 5: voorspelde kansen van LASSO per echte klasse (notebook 1)   # <<< NIEUW
+fig_prob <- tibble(p = p_lasso, class = y_test) |>
+  ggplot(aes(p, fill = class)) +
+  geom_histogram(bins = 30, position = "identity", alpha = 0.6, colour = "white") +
+  scale_fill_manual(values = c(Young = "#1b9e77", Older = "#d95f02")) +
+  labs(x = "Predicted probability of Older", y = "Number of samples", fill = "True class",
+       title = "LASSO: predicted probabilities on the test set")
+fig_prob
+
+# Figuur 6: verwarringsmatrix van het LASSO-model
+voorspeld_lasso <- factor(ifelse(p_lasso > 0.5, "Older", "Young"), levels = c("Young", "Older"))
+cm <- as.data.frame(table(True = y_test, Predicted = voorspeld_lasso))
+fig_cm <- ggplot(cm, aes(Predicted, True, fill = Freq)) +
+  geom_tile() + geom_text(aes(label = Freq), size = 7) +
+  scale_fill_gradient(low = "white", high = "steelblue", guide = "none") +
+  labs(title = "LASSO: confusion matrix (test set)")
+fig_cm
+```
+
+**Wat moet je zien?**
+
+- De eiwitmodellen zitten duidelijk boven de baseline en boven het **batch-controlemodel**. Zit het batchmodel dicht bij 0,5, dan leren de andere modellen geen batch.
+- Een groot gat tussen train- en test-AUC (vooral bij random forest, dat de trainingsdata bijna perfect voorspelt) wijst op overfitting. Kijk naar de **test**-AUC, niet naar de train-AUC.
+- <span style="color:#0b6ebd">De getallen uit de vorige versie (AUC ongeveer 0,94 tot 0,99, alleen batch ongeveer 0,58, ongeveer 25 eiwitten bij LASSO) komen uit een eerdere run met een iets andere voorbereiding (batch-mediaan op alle data). Controleer ze na het draaien en pas ze aan.</span>
+
+### Foutenanalyse
+
+<span style="color:#0b6ebd">**Nieuw (notebook 5):** welke samples gaan fout, en waarom? Zijn het vooral mensen aan de rand van een leeftijdsgroep, of samples uit één batch?</span>
+
+```{r p4_errors}
+fouten <- meta_test |>
+  mutate(p_older = p_lasso,
+         predicted = ifelse(p_lasso > 0.5, "Older", "Young"),
+         wrong = predicted != as.character(age_group)) |>
+  filter(wrong) |>
+  select(donor, sample_id, batch, age, age_group, p_older, predicted)
+fouten
+n_distinct(fouten$donor)       # over hoeveel personen gaat het?
+
+fig_p4_age_prob <- tibble(age = meta_test$age, p = p_lasso, group = y_test) |>
+  ggplot(aes(age, p, colour = group)) +
+  geom_point(alpha = 0.7) +
+  geom_hline(yintercept = 0.5, linetype = "dashed") +
+  scale_colour_manual(values = c(Young = "#1b9e77", Older = "#d95f02")) +
+  labs(x = "Age (years)", y = "Predicted probability of Older", colour = "Age group",
+       title = "LASSO: predicted probability against age (test set)")
+fig_p4_age_prob
+```
+
+## Stap 4.15 – Welke eiwitten zijn echt belangrijk?
+
+<span style="color:#0b6ebd">**Nieuw (notebook 5):** feature importance bekijken we op drie manieren: (1) de **coëfficiënten** van LR, LASSO en Ridge (hierboven); (2) de **importance uit de bomen** (random forest, XGBoost); (3) **permutation importance op de testset**: we husselen één eiwit in de testset en kijken hoeveel de AUC daalt. Dat laatste is onafhankelijk van hoe het model zelf telt, en niet vertekend door de out-of-bag-schatting.</span>
+
+<span style="color:#0b6ebd">**Let op:** een eiwit met een grote importance **veroorzaakt** de leeftijd niet; het is een associatie. Zijn twee eiwitten sterk gecorreleerd, dan kan het model er één gebruiken en lijkt het andere onbelangrijk (de AUC-daling is dan ~0 bij het tweede). Sterke gewichten op eiwitten die je niet verwacht, kunnen ook wijzen op lekken of een batcheffect.</span>
+
+```{r p4_perm}
+# Permutation importance op de testset: daling in AUC na het husselen van één eiwit
+perm_importance <- function(predict_fun, x, y, proteins, n_rep = 5) {
+  basis <- auc_fun(y, predict_fun(x))
+  map_dfr(proteins, function(pr) {
+    drops <- map_dbl(seq_len(n_rep), function(r) {
+      x_perm <- x
+      x_perm[, pr] <- sample(x_perm[, pr])
+      basis - auc_fun(y, predict_fun(x_perm))
+    })
+    tibble(protein = pr, AUC_drop = mean(drops), sd = sd(drops))
+  })
+}
+
+predict_lasso <- function(x) as.numeric(predict(cv_lasso, newx = x, s = "lambda.1se", type = "response"))
+predict_rf    <- function(x) predict(rf_all, data = data.frame(x))$predictions[, "Older"]
+
+eiwitten_perm <- union(head(lasso_tabel$protein, 15), head(rf_tabel$protein, 15))
+
+set.seed(42)
+perm_tabel <- bind_rows(
+  perm_importance(predict_lasso, x_test_s, y_test, eiwitten_perm) |> mutate(model = "LASSO"),
+  perm_importance(predict_rf,    x_test_s, y_test, eiwitten_perm) |> mutate(model = "Random forest"))
+
+fig_perm <- perm_tabel |>
+  mutate(protein = reorder(protein, AUC_drop, FUN = max)) |>
+  ggplot(aes(AUC_drop, protein, colour = model)) +
+  geom_pointrange(aes(xmin = AUC_drop - sd, xmax = AUC_drop + sd), position = position_dodge(0.5)) +
+  labs(x = "Drop in test AUC after shuffling the protein (mean ± SD, 5 repeats)", y = NULL, colour = NULL,
+       title = "Permutation importance on the test set")
+fig_perm
+ggsave("figures/fig15_p4_permutation.png", fig_perm, width = 8, height = 7, dpi = 150)
+```
+
+### Model zonder de sterkste eiwitten
+
+<span style="color:#0b6ebd">**Nieuw (notebook 5, "model zonder diagnostische labwaarden"):** wat gebeurt er als we de sterkste LASSO-eiwitten weghalen? Blijft de AUC hoog, dan zijn er veel eiwitten die dezelfde informatie dragen (redundantie). Zakt de AUC sterk, dan hangt het model aan een paar eiwitten.</span>
+
+```{r p4_ablation}
+top_weg <- head(lasso_tabel$protein, 5)
+x_train_zonder <- x_train_s[, !(colnames(x_train_s) %in% top_weg)]
+
+cv_zonder <- cv.glmnet(x_train_zonder, y_train, family = "binomial", alpha = 1,
+                       type.measure = "auc", foldid = foldid)
+p_zonder <- as.numeric(predict(cv_zonder, newx = x_test_s[, colnames(x_train_zonder)],
+                               s = "lambda.1se", type = "response"))
+
+tibble(model = c("LASSO (all proteins)", "LASSO without the top 5 proteins"),
+       test_AUC = c(auc_fun(y_test, p_lasso), auc_fun(y_test, p_zonder)))
+top_weg
+```
+
+## Stap 4.16 – Robuustheid: andere splits en een nieuwe batch
+
+### Herhaalde splits met verschillende seeds
+
+<span style="color:#0b6ebd">**Nieuw (notebook 3):** hetzelfde model geeft een andere score afhankelijk van de toevallige split. De testset is klein (ongeveer 28 personen), dus we herhalen de **hele pipeline** (split per persoon, batch-mediaan en standaardisatie op train, kruisvalidatie, LASSO) met 10 seeds. Dit kan een paar minuten duren.</span>
+
+```{r p4_seeds}
+herhaal_split <- function(seed) {
+  set.seed(seed)
+  test_p <- meta |> distinct(donor, age_group) |> group_by(age_group) |> slice_sample(prop = 0.3) |> pull(donor)
+  te <- meta$donor %in% test_p
+
+  xc <- x_raw                                            # batch-mediaan alleen uit train
+  for (b in levels(meta$batch)) {
+    i   <- meta$batch == b
+    med <- apply(x_raw[i & !te, , drop = FALSE], 2, median)
+    xc[i, ] <- sweep(x_raw[i, , drop = FALSE], 2, med)
+  }
+  mu_s <- colMeans(xc[!te, ]);  s_s <- apply(xc[!te, ], 2, sd)
+  xtr  <- sweep(sweep(xc[!te, ], 2, mu_s), 2, s_s, "/")
+  xte  <- sweep(sweep(xc[te, ],  2, mu_s), 2, s_s, "/")
+  ytr  <- y_all[!te];  yte <- y_all[te]
+
+  pf  <- meta[!te, ] |> distinct(donor, age_group) |> group_by(age_group) |>
+    mutate(fold = sample(rep(1:5, length.out = n()))) |> ungroup()
+  fid <- pf$fold[match(meta$donor[!te], pf$donor)]
+
+  cv <- cv.glmnet(xtr, ytr, family = "binomial", alpha = 1, type.measure = "auc", foldid = fid)
+  p  <- as.numeric(predict(cv, newx = xte, s = "lambda.1se", type = "response"))
+  tibble(seed = seed, test_persons = length(test_p), AUC = auc_fun(yte, p),
+         n_proteins = sum(as.matrix(coef(cv, s = "lambda.1se"))[-1, 1] != 0))
+}
+
+herhaald <- map_dfr(1:10, herhaal_split)
+herhaald
+summary(herhaald$AUC)
+
+fig_p4_seeds <- ggplot(herhaald, aes(factor(seed), AUC)) +
+  geom_point(size = 3) +
+  geom_hline(yintercept = mean(herhaald$AUC), linetype = "dashed") +
+  coord_cartesian(ylim = c(0.5, 1)) +
+  labs(x = "Random seed (person-level split)", y = "Test AUC (LASSO)",
+       title = "LASSO test AUC for 10 different person-level splits")
+fig_p4_seeds
+```
+
+### Leave-one-batch-out
+
+**Wat doen we?** We trainen op 5 batches en testen op de zesde, voor elke batch.
+
+**Waarom?** Als de AUC ook dan hoog blijft, is het model niet afhankelijk van één batch. Dat is een strenge test.
+
+<span style="color:#0b6ebd">**Gewijzigd:** (1) personen die samples in de testbatch hebben, worden uit de training gehaald (anders herkent het model personen); (2) lambda wordt nu **binnen elke ronde** gekozen met kruisvalidatie per persoon, in plaats van de lambda uit de eerdere kruisvalidatie te hergebruiken (de kleine onvolkomenheid uit de vorige versie); (3) elke batch wordt op zijn **eigen** mediaan gecentreerd, zoals je ook met een echt nieuwe batch zou kunnen doen (geen labels nodig).</span>
+
+```{r p4_lobo}
+# Elke batch op zijn eigen mediaan centreren (alleen eiwitwaarden, geen labels)
+x_eigen <- x_raw
+for (bb in levels(meta$batch)) {
+  i <- meta$batch == bb
+  x_eigen[i, ] <- sweep(x_raw[i, , drop = FALSE], 2, apply(x_raw[i, , drop = FALSE], 2, median))
+}
+
+set.seed(42)
+lobo <- map_dfr(levels(meta$batch), function(b) {
+  te <- meta$batch == b
+  tr <- which(!te & !(meta$donor %in% meta$donor[te]))        # geen persoon uit de testbatch in de training
+  if (length(unique(y_all[te])) < 2) {
+    return(tibble(batch = b, n_test = sum(te), n_train = length(tr), AUC = NA_real_))
+  }
+  mu_b <- colMeans(x_eigen[tr, ]);  s_b <- apply(x_eigen[tr, ], 2, sd)
+  xtr  <- sweep(sweep(x_eigen[tr, ], 2, mu_b), 2, s_b, "/")
+  xte  <- sweep(sweep(x_eigen[te, ], 2, mu_b), 2, s_b, "/")
+
+  donoren <- unique(meta$donor[tr])
+  fold_p  <- setNames(sample(rep(1:5, length.out = length(donoren))), donoren)
+  fid     <- unname(fold_p[meta$donor[tr]])
+
+  cv <- cv.glmnet(xtr, y_all[tr], family = "binomial", alpha = 1, type.measure = "auc", foldid = fid)
+  p  <- as.numeric(predict(cv, newx = xte, s = "lambda.1se", type = "response"))
+  tibble(batch = b, n_test = sum(te), n_train = length(tr), AUC = auc_fun(y_all[te], p))
+})
+lobo
+```
+
+**Wat moet je zien?** Blijft de AUC voor elke batch hoog, dan generaliseert het model naar een nieuwe batch. Is er een batch met `NA`, dan bevat die maar één leeftijdsgroep en is de AUC niet te berekenen.
+
+## Stap 4.17 – Hoe interpreteer je dit?
+
+- **De hoge AUC is niet vreemd.** Het leeftijdsverschil tussen de groepen is groot (25 tot 37 versus 55 tot 67 jaar), en veel eiwitten verschillen sterk. Er zitten geen mensen van middelbare leeftijd in de data, dus dit is een makkelijkere taak dan voorspellen op een continue leeftijd.
+- **Gelijke prestaties van een klein en een groot model** laten zien dat een paar eiwitten al bijna alles zeggen. De leercurve (stap 4.6) en het model zonder de top-eiwitten (stap 4.15) tonen of er ook veel redundantie is.
+- **De testset is klein:** ongeveer 28 personen. Gebruik de bootstrap-intervallen (over personen) en de herhaalde splits om te laten zien hoeveel de AUC kan variëren.
+- **Voorspellend is niet causaal.** Een eiwit met een groot gewicht veroorzaakt de leeftijd niet.
+- **Leeftijdsgroep = cohort.** Het model kan ook cohortverschillen leren. De batch-controle en de leave-one-batch-out helpen, maar lossen dit niet volledig op.
+- <span style="color:#0b6ebd">**Batchcentrering en leeftijdsgroep:** batch en leeftijdsgroep zijn deels vermengd. Centreren op de batch-mediaan kan daardoor een deel van het echte leeftijdssignaal wegnemen in batches die vooral één groep bevatten. Noem dit als beperking.</span>
+- <span style="color:#0b6ebd">**Preprocessing en lekken:** alles wat uit de data leert (batch-mediaan, gemiddelde en SD, eiwitselectie, PCA, lambda en hyperparameters) is alleen op de trainingsdata of binnen de trainingsfolds gefit. De testset is één keer gebruikt, voor de eindevaluatie.</span>
+- <span style="color:#0b6ebd">**Wat dit model niet is:** het is geen diagnostisch hulpmiddel. De vraag "wie is Older?" is een proxy om te laten zien dat de pipeline werkt.</span>
+
+## Stap 4.18 – Het model opslaan
+
+<span style="color:#0b6ebd">**Nieuw (notebook 3):** een model dat je wilt hergebruiken moet samen met zijn voorbereiding worden opgeslagen: de batch-medianen, het gemiddelde en de SD van de training, en de lijst van eiwitten. Anders worden nieuwe data niet op dezelfde manier geschaald. We bewaren het model dat op de trainingsdata gefit is, zodat de testresultaten kloppen. (In de les wordt het eindmodel daarna soms opnieuw gefit op train + validatie; dat kan hier ook, maar dan zijn de testcijfers niet meer van dat model.)</span>
+
+```{r p4_save}
+eindmodel <- list(model = cv_lasso, lambda = "lambda.1se",
+                  proteins = colnames(x_train_s),
+                  batch_mediaan = batch_mediaan, mu = mu, s = s,
+                  classes = c("Young", "Older"))
+saveRDS(eindmodel, "models/lasso_age_group.rds")
+```
+
+## Optioneel: een moeilijkere uitkomst
+
+Wil je een tweede, moeilijkere uitkomst, voorspel dan **CMV-status**. Dat laat zien of de pipeline ook een zwakker signaal netjes teruggeeft. CMV hangt iets samen met leeftijd, dus controleer dit per leeftijdsgroep. <span style="color:#0b6ebd">De cijfers die in de vorige versie genoemd werden (AUC ongeveer 0,6 tot 0,7) heb ik niet kunnen controleren; draai het zelf en kijk wat je krijgt. Zet hiervoor `eval = TRUE` en controleer eerst hoe `cmv` gecodeerd is.</span>
+
+```{r p4_cmv, eval = FALSE}
+y_cmv <- factor(meta$cmv)
+stopifnot(nlevels(y_cmv) == 2, !anyNA(y_cmv))
+cv_cmv <- cv.glmnet(x_train_s, y_cmv[!is_test], family = "binomial", alpha = 1,
+                    type.measure = "auc", foldid = foldid)
+p_cmv <- as.numeric(predict(cv_cmv, newx = x_test_s, s = "lambda.1se", type = "response"))
+as.numeric(pROC::auc(pROC::roc(y_cmv[is_test], p_cmv, levels = levels(y_cmv), direction = "<", quiet = TRUE)))
+```
+
+---
+
+# Wat nu?
+
+- Het verslag (max. 5 pagina's) en de checklist per rubric-onderdeel staan in `rapport_en_rubric_checklist.md`.
+- Zet **dit .Rmd-bestand** in je GitHub-map. De opdracht vraagt om een geannoteerde markdown met je code.
+- Maak een tweede, **geanonimiseerde** versie van het verslag voor de peer review.
+- Deadline: inleveren voor **17/12, 23:59** in UFORA.

@@ -30,6 +30,9 @@ Onze modellen:
 
 **Waarom?** Batch is het grootste technische effect, en deels vermengd met leeftijdsgroep. Een model kan "stiekem" batch leren als stand-in voor leeftijd. Centreren per batch gebruikt **geen uitkomstlabels**, dus er is geen "data leakage".
 
+Wat centreren per batch precies doet (en waarom we niet X_bc uit Deel 1 gebruiken):
+Wat centreren doet: Door per batch voor elk eiwit de mediaan van die batch af te trekken, verschuif je het middelpunt van elke meetronde naar 0. Daarmee haal je het niveauverschil tussen de meetrondes weg, terwijl de onderlinge verschillen tussen mensen binnen een meetronde behouden blijven.
+
 ```{r p4_prepare}
 # Eiwitnamen veilig maken voor modelformules (haakjes of streepjes worden punten)
 x_all <- X
@@ -49,12 +52,15 @@ y_all <- meta$age_group        # de uitkomst: Young of Older
 
 ```{r p4_split}
 set.seed(42)
+# de reproduceerbaarheid wordt gegarandeerd, bij het opnieuw runnen van de code willen we hetzelfde model bekomen (elke willekeurige stap gebeurt op dezelfde manier bij herhaling). Bij het opsplitsen van de data in een train- en testdataset worden altijd dezelfde stalen in dezelfde groep ingedeeld.
+
 personen <- meta |> distinct(donor, age_group)               # 1 rij per persoon
 test_personen <- personen |>
   group_by(age_group) |>
   slice_sample(prop = 0.3) |>                                # 30% per groep
   pull(donor)
 is_test <- meta$donor %in% test_personen                     # TRUE = sample hoort bij testpersoon
+# maakt een logische filterlijst (met true en false) voor elke sample om aan te geven of de sample tot de test set behoort of niet
 
 x_train <- x_all[!is_test, ];  y_train <- y_all[!is_test]
 x_test  <- x_all[is_test, ];   y_test  <- y_all[is_test]

@@ -19,7 +19,7 @@ library(ggrepel)
 dat  <- readRDS("data_clean.rds")                 # schone data uit Deel 1
 X    <- dat$X
 meta <- dat$meta
-meta$donor <- as.character(meta$donor)            # <<< NIEUW
+meta$donor <- as.character(meta$donor)            
 dir.create("figures", showWarnings = FALSE)
 dir.create("models",  showWarnings = FALSE)
 stopifnot(identical(rownames(X), meta$sample_id)) # <<< NIEUW: rijen van X en meta staan in dezelfde volgorde
@@ -51,22 +51,23 @@ Onze modellen:
 1. **LR met 3 eiwitten** (weinig features).
 2. **LR met 10 eiwitten** (weinig features).
 3. **LASSO logistische regressie** met alle eiwitten (kiest zelf een klein aantal).
-4. <span style="color:#0b6ebd">**Ridge logistische regressie** met alle eiwitten (L2-straf, alle eiwitten blijven in het model).</span>
+4. **Ridge logistische regressie** met alle eiwitten (L2-straf, alle eiwitten blijven in het model).
 5. **Random forest** met alle eiwitten.
 6. **Random forest met 10 eiwitten** (weinig features).
-7. <span style="color:#0b6ebd">**XGBoost** (gradient boosting) met alle eiwitten (optioneel, vereist het pakket `xgboost`).</span>
-8. <span style="color:#0b6ebd">**PCA + LR**: logistische regressie op de eerste hoofdcomponenten.</span>
+7. **XGBoost** (gradient boosting) met alle eiwitten (optioneel, vereist het pakket `xgboost`).
+8. **PCA + LR**: logistische regressie op de eerste hoofdcomponenten.
 9. **Controlemodel**: alleen batch. Dit toont of een model stiekem op batch leert.
 
-<span style="color:#0b6ebd">**Baseline:** een "model" dat altijd de grootste groep voorspelt. Elk model moet daar duidelijk boven zitten (zie de les: dit is het eerste wat je naast je resultaten zet).</span>
+**Baseline:** een "model" dat altijd de grootste groep voorspelt. Elk model moet daar duidelijk boven zitten (zie de les: dit is het eerste wat je naast je resultaten zet).
 
 ## Stap 4.2 – Train en test splitsen (op persoonsniveau!)
+verklaring wat anders is gebeurt: 
 
-<span style="color:#0b6ebd">**Gewijzigd:** deze stap staat nu vóór de batchcorrectie. De les zegt: alles wat uit de data leert (schalen, medianen, selectie) mag alleen op de trainingsdata gefit worden, en pas na het splitsen. De batch-mediaan leert ook uit de data, dus die komt nu in stap 4.3 alleen uit de trainingssamples.</span>
+  - **Gewijzigd:** deze stap staat nu vóór de batchcorrectie. De les zegt: alles wat uit de data leert (schalen, medianen, selectie) mag alleen op de trainingsdata gefit worden, en pas na het splitsen. De batch-mediaan leert ook uit de data, dus die komt nu in stap 4.3 alleen uit de trainingssamples.
 
-**Waarom op persoon?** Elke persoon heeft tot 10 samples. Zitten samples van dezelfde persoon in train **en** test, dan herkent het model de persoon en lijkt het te goed. Daarom gaat een persoon helemaal naar train of helemaal naar test: ongeveer 70% train en 30% test, per groep evenredig.
+  -**Waarom op persoon?** Elke persoon heeft tot 10 samples. Zitten samples van dezelfde persoon in train **en** test, dan herkent het model de persoon en lijkt het te goed. Daarom gaat een persoon helemaal naar train of helemaal naar test: ongeveer 70% train en 30% test, per groep evenredig.
 
-<span style="color:#0b6ebd">**Validatie:** in plaats van één vaste validatieset gebruiken we **5-voudige kruisvalidatie per persoon** in de trainingsdata (zie de les: één validatieset kan door toeval het verkeerde model aanwijzen). De folds zijn nu ook per leeftijdsgroep evenredig verdeeld en worden voor alle modellen hergebruikt.</span>
+  -**Validatie:** in plaats van één vaste validatieset gebruiken we **5-voudige kruisvalidatie per persoon** in de trainingsdata (zie de les: één validatieset kan door toeval het verkeerde model aanwijzen). De folds zijn nu ook per leeftijdsgroep evenredig verdeeld en worden voor alle modellen hergebruikt.
 
 ```{r p4_split}
 set.seed(42)
@@ -80,7 +81,7 @@ is_test <- meta$donor %in% test_personen                     # TRUE = sample hoo
 y_all      <- meta$age_group
 y_train    <- y_all[!is_test];  y_test <- y_all[is_test]
 meta_train <- meta[!is_test, ]; meta_test <- meta[is_test, ]
-stopifnot(length(intersect(meta_train$donor, meta_test$donor)) == 0)   # <<< NIEUW: geen persoon in beide sets
+stopifnot(length(intersect(meta_train$donor, meta_test$donor)) == 0)   # geen persoon in beide sets
 
 # Overzicht van de sets
 tibble(set     = c("train", "test"),

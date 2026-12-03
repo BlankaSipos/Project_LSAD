@@ -10,7 +10,7 @@ library(ggrepel)     # labels in plots die elkaar niet overlappen
 library(car)         # vif() om multicollineariteit te checken
 
 set.seed(42)                        # zelfde "toeval" bij elke run -> reproduceerbaar
-DATA_DIR <- "."                   # <<< PAS AAN: map waar je 3 CSV-bestanden staan
+#DATA_DIR <- "."                   # <<< PAS AAN: map waar je 3 CSV-bestanden staan
 dir.create("figures", showWarnings = FALSE)   # map waar je figuren in worden bewaard
 theme_set(theme_bw(base_size = 13)) # nette, rustige plotstijl voor alle figuren
 kleur_leeftijd <- c(Young = "#1b9e77", Older = "#d95f02")  # kleurenblind-vriendelijke kleuren
@@ -28,10 +28,9 @@ kleur_leeftijd <- c(Young = "#1b9e77", Older = "#d95f02")  # kleurenblind-vriend
 
 ```{r p1_load}
 # read_csv leest een csv-bestand in. show_col_types = FALSE houdt de uitvoer rustig.
-ann  <- read_csv(file.path(DATA_DIR, "protein_annotation.csv"), show_col_types = FALSE)  # info per eiwit
-meta <- read_csv(file.path(DATA_DIR, "sample_metadata.csv"),    show_col_types = FALSE)  # info per sample
-npx  <- read_csv(file.path(DATA_DIR, "proteins_npx_raw.csv"),   show_col_types = FALSE)  # eiwitmetingen
-
+ann  <- read_csv("data/protein_annotation.csv", show_col_types = FALSE)    	# info per eiwit
+meta <- read_csv("data/sample_metadata.csv", show_col_types = FALSE)     	# info per sample
+npx  <- read_csv("data/proteins_npx_raw.csv", show_col_types = FALSE)   #eiwitmetingen
 # Verander de kolomnamen -> makkelijker voor interpretatie
 meta <- meta |>
   mutate(
@@ -51,7 +50,6 @@ meta <- meta |>
     cmv       = cmv_status,              # CMV-status (herpesvirus)
     batch     = olink_batch_id,          # meetronde (batch)
     plate     = olink_plate_id,          # plaat binnen de meetronde
-    visit     = sample.visitName,        # welk bezoek
     age       = sample.subjectAgeAtDraw, # leeftijd in jaren
     crp       = infl.hs_crp              # CRP = ontstekingsmarker
   )

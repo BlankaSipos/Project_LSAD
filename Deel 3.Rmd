@@ -83,7 +83,7 @@ res |> filter(eiwit %in% c("CXCL17", "WNT9A", "GDF15", "EDA2R", "LTBP2", "PAEP",
 
 # Controle-contrasten uit hetzelfde model
 aantal_hits <- function(coef) sum(topTable(fit, coef = coef, number = Inf, adjust.method = "BH")$adj.P.Val < 0.05)
-c(CMV = aantal_hits("cmvPositive"), sekse = aantal_hits("sexMale"))
+c(CMV = aantal_hits("cmvPositive"), sekse = aantal_hits("sexMale"))    # geen contrast matrix nodig omdat we maar met 2 groepen werken is de disignmatrix.
 ```
 
 **Wat zie je bij mijn controle?**
@@ -115,6 +115,9 @@ fig_p3b <- ggplot(res, aes(logFC, -log10(P.Value))) +
        title = paste0(sum(res$significant), " van ", nrow(res), " eiwitten significant (FDR < 5%)"))
 fig_p3b
 ggsave("figures/fig8_p3_volcano.png", fig_p3b, width = 8, height = 6, dpi = 150)
+
+
+
 ```
 
 ## Stap 3.6 – De juiste interpretatie

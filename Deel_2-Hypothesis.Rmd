@@ -4,7 +4,7 @@
 
 **De vraag:**
 
-> Is een samengestelde "verouderingsscore" in plasma hoger bij oudere volwassenen, **onafhankelijk van** ontsteking (CRP), sekse, CMV-status en batch? En verschilt dat leeftijdseffect tussen CMV-negatieve en CMV-positieve personen?
+> Is a plasma proteomic ageing score significantly higher in older adults independed of sex, CRP, CMV serostatus and batch effects, and is the association between age group and ageing score modified by CMV serostatus?
 
 **Variabelen:**
 
@@ -32,7 +32,7 @@
 
 - De 9 eiwitten komen uit Fig. 1b van het artikel: **vooraf gekozen, niet op basis van onze eigen p-waarden**. Anders zou je cirkelredeneren (kiezen op basis van het resultaat en dan toetsen).
 - Eén score geeft één toets in plaats van 9. Dat is minder multiple testing en minder ruis.
-
+ 
 ```{r p2_data}
 dat      <- readRDS("data_clean.rds")                 # schone data uit Deel 1
 X        <- dat$X
@@ -42,9 +42,11 @@ baseline <- meta |> filter(visit == "Flu Year 1 Day 0")   # 1 sample per persoon
 verouderings_eiwitten <- c("CXCL17", "WNT9A", "GDF15", "EDA2R", "LTBP2", "SCARF2", "SOST", "WFDC2", "ACTA2")
 stopifnot(all(verouderings_eiwitten %in% colnames(X)))    # staan ze allemaal in onze data?
 
-d <- baseline |> mutate(log2_crp = log2(crp)) |> filter(!is.na(log2_crp)) |> droplevels()
+d <- baseline |> mutate(log2_crp = log2(crp)) |> filter(!is.na(log2_crp)) |> droplevels() 
 z <- scale(X[d$sample_id, verouderings_eiwitten])    # z-score per eiwit: elk eiwit telt even zwaar
 d$score <- rowMeans(z)                                # gemiddelde z-score = verouderingsscore
+
+
 round(cor(z), 2)                                      # hangen de eiwitten samen? (zo ja: score is zinvol)
 ```
 
@@ -60,15 +62,36 @@ nrow(d)                              # aantal personen in het model (92)
 table(d$age_group, d$cmv)            # alle 4 groepen groot genoeg? (ruim 15 elk)
 table(d$batch, d$age_group)          # batch en leeftijd zijn deels vermengd -> batch in het model
 mean(d$crp <= 0.3)                   # ongeveer 25% van CRP zit op de ondergrens (0,3)
-sum(d$crp >= 10)                     # enkele samples zitten op de bovengrens (10)
+sum(d$crp >= 10)                     # een samples zitten op de bovengrens (10)  # 1 patient, die bij de eerste bloedafname een crp boven 10 had. 
+
+#and graph: 
+plot_data <- d |>                                      #zie deel 1 : 24% van de CRP waarden zitten op de ondergrens(0.3), en 13 samples op de bovengrens (10) dit verklaart de staarten (extremen) die afwijken ten opzichten van de trendlijn. 
+  transmute(age_group, `CRP (raw)` = crp, `log2(CRP)` = log2_crp) |>
+  pivot_longer(-age_group, names_to = "scale", values_to = "value") |>
+  mutate(scale = factor(scale, levels = c("CRP (raw)", "log2(CRP)")))
+
+# Histogram voor en na log2
+ggplot(plot_data, aes(value)) +
+  geom_histogram(bins = 25, fill = "grey70", colour = "white") +
+  facet_wrap(~ scale, scales = "free") +
+  labs(x = "Value", y = "Number of persons",
+       title = "CRP before and after log2 transformation")
+
+# Q-Q plot voor en na log2
+ggplot(plot_data, aes(sample = value)) +
+  stat_qq() + stat_qq_line() +
+  facet_wrap(~ scale, scales = "free") +
+  labs(x = "Theoretical quantiles", y = "Sample quantiles",
+       title = "Normal Q-Q plot of CRP before and after log2 transformation")
 ```
 
 **Wat zie je?**
 
 - 92 personen (van de 96): 4 personen hebben geen "Flu Year 1 Day 0"-sample (BR1029, BR1035, BR2004 en BR2027; hun eerste sample is een ander bezoek). Noem dit in je verslag.
-- Alle vier de CMV-bij-leeftijd-groepen hebben ruim 15 personen. De interactie is dus toetsbaar.
-- Het model heeft ongeveer 9 parameters. De vuistregel is minstens 10 observaties per parameter: net voldoende.
-- 25% van de CRP-waarden zit op de ondergrens (0,3) en enkele op de bovengrens (10). Dat noem je een beperking: CRP is aan beide kanten afgekapt.
+- Alle vier de CMV-bij-leeftijd-groepen hebben voldoende personen voor de interactie met voldoende statischtische power te testen.
+- Het model heeft ongeveer 9 parameters. De vuistregel is minstens 10 observaties per parameter: net voldoende. 
+# https://pdf.sciencedirectassets.com/271297/1-s2.0-S0895435600X00236/1-s2.0-S0895435696002363/main.pdf?X-Amz-Security-Token=IQoJb3JpZ2luX2VjEJj%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLWVhc3QtMSJHMEUCICqGvJu7Yq5%2Fa76RhQkwVQyUWtyV3Q%2Fnqao4sTVCk7IqAiEAiBMYpQqpDXssSlFKNutsCenlNMPsVt%2BV%2B4n06ek9c4sqswUIYRAFGgwwNTkwMDM1NDY4NjUiDAadNNZdESeTauLH1SqQBT1DMTaj58FgL9UMzEHCNoUnsp%2B%2Bt5bopxyRyoD7hazbuP7Q024Jgjh2iy70ByvkBcyp%2Bm4n656UuEXwAkA20BOZksv3WHhtKeAD5k1qYuKrVM%2FFTPGygzG3NQGfaf4SPLTp8Zp42Ona%2FPQAVOFzPO19cIme91RbpIDPHMMTNsJ2zuU5w1nQAipyQJ2ka2%2FCiQ8I6GcZI%2BvK1Xkn2KQF9Vs9u%2FVu%2B0JmxJIectBOFsjyvRANRreAyAXL7b3fK%2FCtrw8n3dkrixttqZ35APW4Q47wagR444WcP4ns6wxsE4xQw6Dg3X0SqB2cEWNhhRMqPzXh2TKyhBhNw%2FqJmy3%2FZMDNS1kWETMwkn5VBSVfW6imokin5fV0WyqKhXiB%2F2LFNhHZWMMe52yG%2ByeI2h2%2FnbdKYz2QsvTNE2bGPMKgZvK9obUxvZjdVJbqFgqWRmxR99uYqXCHRHnF4hDQrQiPR9WQjY18FcC3qAPaGrqNQMhw1Ld1LymbKlLvpwj2C%2BPv2soJ0H2bT5aPpEdc8eHlc2mqIqSjheWOIHguK6J7%2FEQy%2BS2hSyuxxmBPW4rAsYf9gQG56rxI7mdomwHCbUCnQRV52MH6Y5lqai9TUTB9TkndzC67YYYADx9k2TcwnYfZlj9POaAPsRLxLqUNaArsiqIjEf%2BZ9Ft0WQsZXH9GHYiVSRy75oaxiea3yEOmUHktenT%2FMpZ3wmLVTVuOTkfgfJJ%2FIvWvNmtER1Rzy8TNf3UZ%2BReEXvR3O37HduYNOfX6XmP9Kgp%2BzhgmTK0B6mQxV4UxKkky8YA5Ul9T13gE7N%2FF54BgZoHIGm2fsWKv%2Bm4yunZryMfqOclVC4Oie8iRoJReAiMahGmbTVD%2FMskdLjV%2FMOO8xNgGOrEBnvKKGwVH5Ab7SHjkiOzPTPGJ7zs7WAwvpLJoQpqxWctiukLlprE5IlDIx3rZCnNAHriqL51B16Fla9a5qCHxS4LX%2BtWnb3LE%2B8oOcdSm2V5LbaTM0Y4PwdYuisr7NyldBMEWPjYeRRGnrZ9VWW45hg%2FWjHtb7pKeypsMiUffJsmQk3ZMOo5LHmqEE%2B9Dwo2E0%2BkRLZNtTlPTUuUN707zRr2OEYpLXh7Gsa57PxxGTXHt&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261203T081204Z&X-Amz-SignedHeaders=host&X-Amz-Expires=300&X-Amz-Credential=ASIAQ3PHCVTYZHTYHO6C%2F20261203%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=cc3cea35e6a995b7a43c93090683f0157d1008262ab5cf881deb273e93553744&hash=33cabd1ec2ab97553b9119c59bf2c244d8104a9abe2a3e8c3babd2b902e42f57&host=68042c943591013ac2b2430a89b270f6af2c76d8dfd086a07176afe7c76c2c61&pii=S0895435696002363&tid=spdf-6979bef1-0cb4-47af-9b07-edcd073569f1&sid=1d53c2889872d24d8b4a33a73d839d15cb98gxrqb&type=client&tsoh=d3d3LnNjaWVuY2VkaXJlY3QuY29t&rh=d3d3LnNjaWVuY2VkaXJlY3QuY29t&ua=180a0e52575f510f0207&rr=a6411aac9ed1fc93&cc=be 
+- +-25% van de CRP-waarden zit op de ondergrens (0,3) en enkele op de bovengrens (10). Dat noem je een beperking: CRP is aan beide kanten afgekapt.
 
 ## Stap 2.4 – Het model
 
@@ -85,7 +108,7 @@ sum(d$crp >= 10)                     # enkele samples zitten op de bovengrens (1
 m0 <- lm(score ~ age_group + log2_crp + sex + cmv + batch, data = d)
 summary(m0)
 
-# Betrouwbaarheidsintervallen (95%) voor de coëfficiënten
+# Betrouwbaarheidsintervallen (95%) voor de coëfficiënten    (zetten we niet in het verslag)
 round(confint(m0)[c("age_groupOlder", "log2_crp", "sexMale", "cmvPositive"), ], 3)
 
 # Model met interactie leeftijdsgroep x CMV
@@ -154,7 +177,7 @@ fig_p2a <- ggplot(d, aes(age_group, score, fill = cmv)) +
 fig_p2a
 ggsave("figures/fig5_p2_score.png", fig_p2a, width = 7, height = 5, dpi = 150)
 
-# Figuur 2: effecten met 95% betrouwbaarheidsinterval (zonder batch-termen)
+# Figuur 2: effecten met 95% betrouwbaarheidsinterval (zonder batch-termen)        estemated effects of hypothesis parameters corrected for batch
 coef_tabel <- as_tibble(confint(m0), rownames = "term") |>
   mutate(schatting = coef(m0)) |>
   rename(laag = `2.5 %`, hoog = `97.5 %`) |>
@@ -167,7 +190,6 @@ fig_p2b <- ggplot(coef_tabel, aes(schatting, reorder(term, schatting))) +
        title = "Geschatte effecten, gecorrigeerd voor batch")
 fig_p2b
 ggsave("figures/fig6_p2_coef.png", fig_p2b, width = 7, height = 4, dpi = 150)
-```
 
 ## Wat schrijf je in het verslag? (Deel 2)
 

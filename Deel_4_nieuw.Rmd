@@ -1,3 +1,8 @@
+---
+output:
+  html_document: default
+  pdf_document: default
+---
 # DEEL 4 – Machine learning (uitgebreide versie)
 
 <span style="color:#0b6ebd">**Legenda:** tekst in blauw is nieuw of aangepast t.o.v. de vorige `Deel_4.Rmd`. In code-chunks staan nieuwe of gewijzigde regels met `# <<< NIEUW` of `# <<< GEWIJZIGD`. Alle figuurlabels en tabelkolommen die in het verslag kunnen komen zijn in het Engels. Getallen in de tekst die uit de vorige versie komen, moeten na het draaien opnieuw gecontroleerd worden.</span>
@@ -216,7 +221,7 @@ tsne_tabel <- map_dfr(c(5, 30, 100), function(pp) {
   ts <- Rtsne::Rtsne(x_train_s, perplexity = pp, pca = TRUE, check_duplicates = FALSE)
   tibble(method = paste0("t-SNE (perplexity ", pp, ")"), D1 = ts$Y[, 1], D2 = ts$Y[, 2], age_group = y_train)
 })
-
+# perlexity van30  nog overlap dus daarom 100 ( nogaltijd gen duidelijke onderscheiding . 
 umap_tabel <- map_dfr(c(5, 15, 50, 100), function(nn) {
   set.seed(42)
   um <- uwot::umap(x_train_s, n_neighbors = nn, n_components = 2, min_dist = 0.3)
@@ -232,6 +237,7 @@ fig_p4_umap_tsne <- bind_rows(tsne_tabel, umap_tabel) |>
        title = "t-SNE and UMAP of the training data: effect of perplexity and n_neighbors")
 fig_p4_umap_tsne
 ggsave("figures/fig11_p4_umap_tsne.png", fig_p4_umap_tsne, width = 14, height = 6, dpi = 150)
+# conclusie: The t-SNE visualizations showed substantial overlap between Young and Older participants across all tested perplexity values (5, 30 and 100), indicating that age-related differences are present but do not result in clear clustering of the samples..
 ```
 
 **Wat moet je zien?** Als de leeftijdsgroepen in de PCA al grotendeels gescheiden zijn, verwacht je een hoge AUC. Zie je in de PCA-plot gekleurd op batch duidelijke groepen, dan is er nog een batcheffect over; dat is de reden voor het controlemodel in stap 4.12.
@@ -294,7 +300,7 @@ fig_p4_kcurve
 ggsave("figures/fig12_p4_kcurve.png", fig_p4_kcurve, width = 8, height = 5, dpi = 150)
 ```
 
-**Wat moet je zien?** Het verschil tussen de twee lijnen is het overfitting-gat. Blijft de validatielijn naast de trainlijn hoog, dan is deze taak makkelijk en is een klein model al genoeg. Daalt de validatielijn bij veel eiwitten, dan overfit de ongestrafte LR. Dat is de reden om LASSO en Ridge te gebruiken. Beschrijf in het verslag wat jullie zien.
+**Wat moet je zien?** Het verschil tussen de twee lijnen is het overfitting-gat. Blijft de validatielijn naast de trainlijn hoog, dan is deze taak makkelijk en is een klein model al genoeg. Daalt de validatielijn bij veel eiwitten, dan overfit de ongestrafte LR. Dat is de reden om LASSO en Ridge te gebruiken. Beschrijf in het verslag wat jullie zien.: Logistic regression performance improved as additional proteins were included, reaching a maximum cross-validated AUC of approximately 0.98 with 10 proteins. Larger models showed decreasing cross-validated performance despite near-perfect training AUC values, indicating overfitting.
 
 ## Stap 4.7 – Model 1 en 2: logistische regressie (LR)
 
@@ -398,7 +404,13 @@ fig_p4_ridge <- ridge_tabel |> slice_head(n = 15) |>
 fig_p4_ridge
 
 # Overlap tussen de top 15 van LASSO en Ridge
-intersect(head(lasso_tabel$protein, 15), head(ridge_tabel$protein, 15))
+#intersect(head(lasso_tabel$protein, 15), head(ridge_tabel$protein, 15))
+#roteins were ranked according to the absolute magnitude of their standardized regression coefficients. For the visualization, the 15 proteins with the largest absolute coefficients were displayed. No additional coefficient threshold was applied; proteins were selected by the LASSO penalty through the λ₁se regularization parameter.
+
+#LASOegularization reduced the model from more than one thousand proteins to only seven non-zero predictors. CXCL17, LTBP2 and EDA2R received the largest positive coefficients, indicating an increased probability of belonging to the Older group. CTSV received the largest negative coefficient and was therefore associated with the Young group. In contrast, Ridge regression retained all proteins but shrank their coefficients towards zero. The overlap between the proteins selected by LASSO and those identified in the differential expression analysis supports the robustness of these age-associated biomarkers. 
+
+
+#=>Cross-validated regularization identified a small subset of informative proteins. Using the λ1se criterion, LASSO reduced the model to seven proteins by setting all remaining coefficients to zero. CXCL17, LTBP2 and EDA2R received the largest positive coefficients, whereas CTSV showed the strongest negative coefficient. Ridge regression retained all proteins but assigned the largest absolute coefficients to many of the same proteins, including CXCL17, LTBP2, EDA2R, CTSV and ACTA2. The consistency of these proteins across differential expression analysis, logistic regression, LASSO and Ridge suggests that they represent robust age-associated biomarkers.
 ```
 
 ## Stap 4.9 – Model 5 en 6: random forest
@@ -441,13 +453,15 @@ rf_beste <- rf_cv |> slice_max(cv_AUC, n = 1, with_ties = FALSE)
 rf_beste
 ```
 
-**Let op:** zijn de verschillen tussen de combinaties heel klein (bijvoorbeeld in de derde decimaal), dan maakt de keuze praktisch niets uit. Neem dan gerust de beste, maar noem in het verslag dat het verschil klein is.
+**Let op:** zijn de verschillen tussen de combinaties heel klein (bijvoorbeeld in de derde decimaal), dan maakt de keuze praktisch niets uit. Neem dan gerust de beste, maar noem in het verslag dat het verschil klein is. => is bij ons ook zo ! 
+
+# Hyperparameter tuning was performed using person-level cross-validation. The best-performing random forest used mtry = 300 and min.node.size = 1, achieving a cross-validated AUC of 0.983. Models with mtry values of 100 and 300 showed very similar performance, whereas mtry = 37 consistently resulted in slightly lower AUC values. Differences between the tested min.node.size values were small, indicating that model performance was relatively robust to this parameter. Overall, the tuning results suggest that the random forest can accurately distinguish between Young and Older participants, with only minor performance differences across a range of hyperparameter settings.
 
 ```{r p4_rf}
 d_train <- data.frame(y = y_train, x_train_s)
 
 rf_all <- ranger(y ~ ., data = d_train, num.trees = 500, probability = TRUE,
-                 mtry = rf_beste$mtry, min.node.size = rf_beste$min.node.size,     # <<< GEWIJZIGD (getuned)
+                 mtry = rf_beste$mtry, min.node.size = rf_beste$min.node.size,     # <<< zie voorgaande dus mtry 300 en min.node.size 1! 
                  importance = "permutation", seed = 42)
 p_rf_all       <- predict(rf_all, data = data.frame(x_test_s))$predictions[, "Older"]
 p_rf_all_train <- predict(rf_all, data = data.frame(x_train_s))$predictions[, "Older"]   # <<< NIEUW
@@ -462,12 +476,163 @@ rf_tabel <- tibble(protein = names(rf_all$variable.importance), importance = rf_
 fig_p4_rf <- rf_tabel |> slice_head(n = 15) |>
   ggplot(aes(importance, reorder(protein, importance))) +
   geom_col(fill = "steelblue") +
-  labs(x = "Permutation importance (out-of-bag)", y = NULL, title = "Random forest: top 15 proteins")
+  labs(x = "Permutation importance (out-of-bag)", y = NULL, title = "Random forest: top 15 proteins -500bomen")
 fig_p4_rf
 
 # Welke eiwitten staan in de top 15 van LASSO én random forest?
 intersect(head(lasso_tabel$protein, 15), head(rf_tabel$protein, 15))
 ```
+```{r p4_rf}
+#Nu met 1000 trees: 
+# Trainingsdata
+d_train <- data.frame(y = y_train, x_train_s)
+
+# Random forest met alle eiwitten
+rf_all <- ranger(
+  y ~ .,
+  data = d_train,
+  num.trees = 1000,
+  probability = TRUE,
+  mtry = rf_beste$mtry,
+  min.node.size = rf_beste$min.node.size,
+  importance = "permutation",
+  seed = 42
+)
+
+# Voorspellingen
+p_rf_all <- predict(
+  rf_all,
+  data = data.frame(x_test_s)
+)$predictions[, "Older"]
+
+p_rf_all_train <- predict(
+  rf_all,
+  data = data.frame(x_train_s)
+)$predictions[, "Older"]
+
+# Random forest met enkel top 10 eiwitten
+rf_10 <- ranger(
+  y ~ .,
+  data = d_train[, c("y", top10)],
+  num.trees = 1000,
+  probability = TRUE,
+  seed = 42
+)
+
+p_rf_10 <- predict(
+  rf_10,
+  data = data.frame(x_test_s[, top10])
+)$predictions[, "Older"]
+
+p_rf_10_train <- predict(
+  rf_10,
+  data = data.frame(x_train_s[, top10])
+)$predictions[, "Older"]
+
+# Variabele belangrijkheid
+rf_tabel <- tibble(
+  protein = names(rf_all$variable.importance),
+  importance = rf_all$variable.importance
+) |>
+  arrange(desc(importance))
+
+fig_p4_rf <- rf_tabel |>
+  slice_head(n = 15) |>
+  ggplot(aes(importance, reorder(protein, importance))) +
+  geom_col(fill = "steelblue") +
+  labs(
+    x = "Permutation importance",
+    y = NULL,
+    title = "Random forest: top 15 proteins - 1000 bomen"
+  )
+
+fig_p4_rf
+
+# Overlap met LASSO
+intersect(
+  head(lasso_tabel$protein, 15),
+  head(rf_tabel$protein, 15)
+)
+
+
+# nu met 300 bomen: 
+# Trainingsdata
+d_train <- data.frame(y = y_train, x_train_s)
+
+# Random forest met alle eiwitten
+rf_all <- ranger(
+  y ~ .,
+  data = d_train,
+  num.trees = 300,
+  probability = TRUE,
+  mtry = rf_beste$mtry,
+  min.node.size = rf_beste$min.node.size,
+  importance = "permutation",
+  seed = 42
+)
+
+# Voorspellingen op testset
+p_rf_all <- predict(
+  rf_all,
+  data = data.frame(x_test_s)
+)$predictions[, "Older"]
+
+# Voorspellingen op trainingsset
+p_rf_all_train <- predict(
+  rf_all,
+  data = data.frame(x_train_s)
+)$predictions[, "Older"]
+
+# Random forest met enkel de top 10 eiwitten
+rf_10 <- ranger(
+  y ~ .,
+  data = d_train[, c("y", top10)],
+  num.trees = 300,
+  probability = TRUE,
+  seed = 42
+)
+
+# Voorspellingen op testset
+p_rf_10 <- predict(
+  rf_10,
+  data = data.frame(x_test_s[, top10])
+)$predictions[, "Older"]
+
+# Voorspellingen op trainingsset
+p_rf_10_train <- predict(
+  rf_10,
+  data = data.frame(x_train_s[, top10])
+)$predictions[, "Older"]
+
+# Variabele belangrijkheid
+rf_tabel <- tibble(
+  protein = names(rf_all$variable.importance),
+  importance = rf_all$variable.importance
+) |>
+  arrange(desc(importance))
+
+# Top 15 belangrijkste eiwitten
+fig_p4_rf <- rf_tabel |>
+  slice_head(n = 15) |>
+  ggplot(aes(importance, reorder(protein, importance))) +
+  geom_col(fill = "steelblue") +
+  labs(
+    x = "Permutation importance",
+    y = NULL,
+    title = "Random forest: top 15 proteins - 300 bomen"
+  )
+
+fig_p4_rf
+
+# Overlap tussen LASSO en RF
+intersect(
+  head(lasso_tabel$protein, 15),
+  head(rf_tabel$protein, 15)
+)
+#The importance rankings were somewhat sensitive to the number of trees when using 300 trees. In contrast, the results obtained with 500 and 1000 trees were nearly identical, suggesting convergence of the random forest. Consequently, 500 trees were used for the final model because they achieved the same performance as 1000 trees with lower computational cost.
+
+```
+
 
 ## Stap 4.10 – Model 7: XGBoost (gradient boosting)
 
@@ -501,6 +666,8 @@ p_xgb_train <- predict(fit_xgb, xgboost::xgb.DMatrix(x_train_s))
 xgb_tabel <- as_tibble(xgboost::xgb.importance(model = fit_xgb))      # belang = "Gain"
 head(xgb_tabel, 10)
 ```
+#zowel CXCL17, EDA2R, LTBP2, ACTA2, CTSV en RET zijn telkens teruggekomen bij zowel:  Diferentiële expressieanalyse, logistsche regressie, LASSO,Ridge, random forest=> dus robuust
+
 
 ## Stap 4.11 – Model 8: PCA + logistische regressie
 
@@ -533,6 +700,14 @@ p_pca       <- suppressWarnings(as.numeric(predict(fit_pca_lr, newdata = data.fr
 p_pca_train <- as.numeric(fitted(fit_pca_lr))
 beste_n
 ```
+
+eiwit keuze obv relatie van Y-O bij :
+-DE-analyse → grootste verschillen tussen de groepen
+-LASSO → eiwitten die de classificatie verbeteren
+-Random Forest → hoogste importance
+-XGBoost → hoogste gain
+maar bij PCA obv eiwitmatrix (persoon 1 (dit resultaat voor eiw 1,... ) stelt een profiel op (PC1 = 0.5*CXCL17 + 0.4*EDA2R + 0.5*LTBP2) en dan pas y-o vgl. opletten die 50 componenten zijn dus niet gelijk aan 50 eiwitten! 
+
 
 ## Stap 4.12 – Controlemodel: alleen batch
 

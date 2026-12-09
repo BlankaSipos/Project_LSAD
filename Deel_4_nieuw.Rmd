@@ -783,6 +783,16 @@ auc_overfit <- tibble(model     = names(kansen),
   mutate(gap = AUC_train - AUC_test)
 auc_overfit |> mutate(across(where(is.numeric), ~ round(.x, 3)))
 ```
+# Random Forest met alle eiwitten behaalde de hoogste AUC (0.988), nipt gevolgd door XGBoost (0.987).
+
+Het toevoegen van extra eiwitten aan de logistische regressie leidde niet tot betere prestaties en introduceerde waarschijnlijk extra ruis.(LR met 3 eiwitten beter dan LR met 10)  -> idem uit AUC curve
+
+de gap tussen train en test is overal klein  zelf vr RF en XGBOOST => er zijn geen sterke aanwijzigen voor serieuze overfitting. 
+
+#batch controle = +- belangrijkste leert mijn model de batchen of effectief het verschil tussen jong en oud?: AUC is zelf iets lager dan toeval (0.5= gokken, 0.481 is dus ook puur toeval (en pns model heeft dus niet geleerd obv batch effecten) => geen voorspellende kracht! en de accuraateid is ook lager dan de baseline (0.432 vs 0.576))Batch bevat vrijwel geen informatie over de leeftijdsgroep. De prestaties van de eiwitmodellen kunnen daarom niet verklaard worden door batch-effecten => het is dus niet dat het model uit gemakzucht gwn altijd jong zegt als we 57,6 % jonge mensen hebben (= baseline acc) en een acc uit komen van 57,6 dan weten we dat we niet naar het model kijken! wij hebben 43.2 dus dit is verschillend van de 57.6% dus de batch voorspelt niet snuttig.
+
+conclusie van AI: 
+protein-based models substantially outperformed the batch-only control model. The highest test-set performance was achieved by the random forest using all proteins (AUC = 0.988), closely followed by XGBoost (AUC = 0.987). Logistic regression using only three proteins (AUC = 0.971) performed better than the corresponding model with ten proteins (AUC = 0.956), suggesting that additional proteins introduced noise rather than useful predictive information. Differences between training and test AUCs were generally small, indicating limited overfitting. The batch-only control model performed at chance level (AUC = 0.481), demonstrating that the predictive performance of the protein-based models was not driven by batch effects.
 
 ```{r p4_bootstrap}
 # Bootstrap over personen: trek personen met teruglegging, neem al hun samples mee   # <<< NIEUW
@@ -806,6 +816,11 @@ ci_tabel <- imap_dfr(kansen, function(p, naam) {
 }) |> mutate(model = factor(model, levels = names(kansen)))
 ci_tabel |> mutate(across(where(is.numeric), ~ round(.x, 3)))
 ```
+antwoord op : Hoe zeker zijn we dat die AUC echt zo hoog is?
+vb vab random forest: AUC 0.988 (0.968-1.00). dus in het slectstegeval is de AUC 0.968 (nog niet rampzalig)
+bij batch only zit 0.500 in het BI -> 0.5=De prestaties van het batchmodel zijn compatibel met puur toeval. 
+
+
 
 <span style="color:#0b6ebd">**Modelkeuze (les):** presteren meerdere modellen even goed (hun intervallen overlappen sterk), kies dan het **eenvoudigste**: weinig eiwitten, makkelijk uit te leggen. Voor ons zou dat vermoedelijk LR met 3 tot 10 eiwitten of LASSO zijn. Onderbouw dit in het verslag met de tabel hierboven.</span>
 
@@ -876,6 +891,16 @@ fig_cm <- ggplot(cm, aes(Predicted, True, fill = Freq)) +
 fig_cm
 ```
 
+
+
+
+Although Random Forest and XGBoost achieved the highest AUC values (0.988 and 0.987, respectively), their confidence intervals overlapped substantially with those of simpler models such as logistic regression with three proteins (AUC = 0.971) and LASSO (AUC = 0.970). Following the principle of parsimony, the simpler models may therefore be preferred, as they achieve comparable predictive performance while requiring fewer predictors and offering greater biological interpretability. In particular, the logistic regression model using only three proteins provides a compact and easily interpretable solution, whereas the LASSO model additionally performs automatic feature selection. The consistently strong performance of these simpler models suggests that a relatively small subset of proteins captures most of the age-related signal present in the proteomic data.
+
+histogram: TRue: 130+95= 225 -> ACCuracy: TP + TN / totaal =225/225+18  , = 92.59 accuracy -> komt zeer goed overen meth het LASSO model! 
+Fals: 10+8=18  => error rate= FP+FN/totaal = 18/(225+18) = 7,41%
+
+Multiple protein-based models demonstrated excellent discrimination between Young and Older participants. Although Random Forest and XGBoost achieved the highest AUC values, their confidence intervals overlapped substantially with those of simpler models. Following the principle of parsimony, LASSO or logistic regression with a small number of proteins may therefore be preferred, as they provide comparable performance while remaining easier to interpret biologically. The poor performance of the batch-only control model confirms that the predictive signal is driven by proteomic differences rather than batch effects.
+
 **Wat moet je zien?**
 
 - De eiwitmodellen zitten duidelijk boven de baseline en boven het **batch-controlemodel**. Zit het batchmodel dicht bij 0,5, dan leren de andere modellen geen batch.
@@ -905,6 +930,9 @@ fig_p4_age_prob <- tibble(age = meta_test$age, p = p_lasso, group = y_test) |>
        title = "LASSO: predicted probability against age (test set)")
 fig_p4_age_prob
 ```
+de fouten zitten niet aan de leeftijds rens, de foute personen zijn 22-33 en dan oudere +-60jaar .  " The misclassified samples were not concentrated around the age boundary between the two groups. Instead, several relatively young individuals showed protein profiles resembling those of older participants, while a small number of older individuals appeared proteomically younger than expected."
+
+er werden telkens fouten gemaakt bij 3zelfde personen! niet 18! beperkte overlap in kans tussen 0.4-0.6= goed enkel rond ee treshold van 0.5 i ser overlap waar te nemen. 
 
 ## Stap 4.15 – Welke eiwitten zijn echt belangrijk?
 
@@ -945,6 +973,9 @@ fig_perm <- perm_tabel |>
 fig_perm
 ggsave("figures/fig15_p4_permutation.png", fig_perm, width = 8, height = 7, dpi = 150)
 ```
+originele AUC, 1 eiw, je haalt de waarden doorheen en dan bereken je de AUG -> kijken nr verschil in AUC indien grote AUC daling= belangrijk eiwit.
+permutation importance on the independent test set identified CXCL17, LTBP2 and EDA2R as the strongest contributors to predictive performance. Shuffling these proteins resulted in the largest decreases in AUC, indicating that they contain unique information relevant for distinguishing between Young and Older participants. Importantly, these proteins were also consistently highlighted by differential expression analysis, logistic regression, LASSO, random forest and XGBoost. This agreement across multiple analytical approaches suggests that CXCL17, LTBP2 and EDA2R represent the most robust age-associated protein biomarkers in the dataset.
+
 
 ### Model zonder de sterkste eiwitten
 
@@ -962,7 +993,14 @@ p_zonder <- as.numeric(predict(cv_zonder, newx = x_test_s[, colnames(x_train_zon
 tibble(model = c("LASSO (all proteins)", "LASSO without the top 5 proteins"),
        test_AUC = c(auc_fun(y_test, p_lasso), auc_fun(y_test, p_zonder)))
 top_weg
+
+
+
 ```
+we zouden verwachten dat de AUC daalt als je de top eiwitten niet mee analyseerd -> wrs ook andere sterk gecorrelerede eiwiten . dus redundantie is een optie ( meerdere eiw geven het zelfde veroudersings signaal). 
+
+Unexpectedly, removing the five strongest LASSO-selected proteins did not reduce predictive performance. Instead, the test AUC increased slightly from 0.970 to 0.996. This finding suggests substantial redundancy within the proteomic dataset, whereby multiple proteins carry similar age-related information. Consequently, the model does not depend on a small number of individual biomarkers but can achieve excellent performance using alternative sets of correlated proteins. The increase in AUC should be interpreted cautiously, as it may partly reflect sampling variability within the test set.
+
 
 ## Stap 4.16 – Robuustheid: andere splits en een nieuwe batch
 
@@ -1009,6 +1047,9 @@ fig_p4_seeds <- ggplot(herhaald, aes(factor(seed), AUC)) +
        title = "LASSO test AUC for 10 different person-level splits")
 fig_p4_seeds
 ```
+grosso modo: goed resultaat, AUC blijft hoog desondanks hoge variatie in aantal eiw (3-17) bevestiging van ablation-analyse.
+To assess robustness, the complete LASSO pipeline was repeated using ten different person-level train-test splits. Test-set AUC values remained consistently high across all random seeds, ranging from 0.941 to 1.000 (mean AUC = 0.984). This indicates that model performance was not strongly dependent on a specific train-test split. The number of proteins selected by LASSO varied between 3 and 17, while predictive performance remained excellent. Together with the ablation analysis, these findings suggest substantial redundancy within the proteomic data, whereby multiple correlated proteins capture similar age-related information
+
 
 ### Leave-one-batch-out
 
@@ -1048,6 +1089,12 @@ lobo <- map_dfr(levels(meta$batch), function(b) {
 lobo
 ```
 
+bij het varieren van de dataset -> nogsteeds hoge AUC's -> geen bewijs voor aanwezigheid van Batch effect = goed! 
+
+Leave-one-batch-out validation provided a stringent assessment of model robustness across batches. In each round, the model was trained on all batches except one and evaluated on the omitted batch, while excluding all donors present in the test batch from the training data. Test-set AUC values remained consistently high across all batches, ranging from 0.942 to 1.000. These results indicate that predictive performance generalizes well to previously unseen batches and is therefore unlikely to be driven by batch-specific effects. Together with the poor performance of the batch-only control model, this provides strong evidence that the observed classification performance reflects biological differences between age groups rather than technical variation between batches.
+
+
+
 **Wat moet je zien?** Blijft de AUC voor elke batch hoog, dan generaliseert het model naar een nieuwe batch. Is er een batch met `NA`, dan bevat die maar één leeftijdsgroep en is de AUC niet te berekenen.
 
 ## Stap 4.17 – Hoe interpreteer je dit?
@@ -1085,7 +1132,11 @@ cv_cmv <- cv.glmnet(x_train_s, y_cmv[!is_test], family = "binomial", alpha = 1,
 p_cmv <- as.numeric(predict(cv_cmv, newx = x_test_s, s = "lambda.1se", type = "response"))
 as.numeric(pROC::auc(pROC::roc(y_cmv[is_test], p_cmv, levels = levels(y_cmv), direction = "<", quiet = TRUE)))
 ```
+Volgens het principe van parsimony:
 
+Hoewel Random Forest en XGBoost de hoogste AUC behaalden, presteerden eenvoudigere modellen zoals LASSO en logistische regressie met slechts drie eiwitten vrijwel even goed. Omdat deze modellen eenvoudiger te interpreteren zijn en minder voorspellers vereisen, verdienen zij de voorkeur voor biologische interpretatie.
+
+Van alle modellen zou ik voor het verslag waarschijnlijk LASSO als eindmodel kiezen, omdat je dan zowel een zeer hoge performantie hebt als een duidelijke selectie van relevante eiwitten.
 ---
 
 # Wat nu?

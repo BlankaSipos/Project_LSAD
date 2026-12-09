@@ -4,7 +4,7 @@
 
 **De vraag:**
 
-> Is a plasma proteomic ageing score significantly higher in older adults independed of sex, CRP, CMV serostatus and batch effects, and is the association between age group and ageing score modified by CMV serostatus?
+> Is a plasma proteomic ageing score significantly higher in older adults independent of sex, CRP, CMV serostatus and batch effects, and is the association between age group and ageing score modified by CMV serostatus?
 
 **Variabelen:**
 
@@ -190,6 +190,7 @@ fig_p2b <- ggplot(coef_tabel, aes(schatting, reorder(term, schatting))) +
        title = "Geschatte effecten, gecorrigeerd voor batch")
 fig_p2b
 ggsave("figures/fig6_p2_coef.png", fig_p2b, width = 7, height = 4, dpi = 150)
+```
 
 ## Wat schrijf je in het verslag? (Deel 2)
 

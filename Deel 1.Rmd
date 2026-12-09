@@ -50,6 +50,7 @@ meta <- meta |>
     cmv       = cmv_status,              # CMV-status (herpesvirus)
     batch     = olink_batch_id,          # meetronde (batch)
     plate     = olink_plate_id,          # plaat binnen de meetronde
+    visit     = sample.visitName,        # welk bezoek
     age       = sample.subjectAgeAtDraw, # leeftijd in jaren
     crp       = infl.hs_crp              # CRP = ontstekingsmarker
   )

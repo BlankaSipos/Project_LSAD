@@ -639,6 +639,8 @@ intersect(
 <span style="color:#0b6ebd">**Nieuw (Part 2 en notebook 5):** een random forest bouwt veel diepe bomen onafhankelijk van elkaar en middelt ze. Gradient boosting bouwt veel **ondiepe** bomen na elkaar, waarbij elke nieuwe boom de fouten van de vorige herstelt (met een kleine `learning_rate`). We tunen de diepte van de bomen met kruisvalidatie per persoon. Deze stap draait alleen als het pakket `xgboost` geïnstalleerd is.</span>
 
 ```{r p4_xgb, eval = requireNamespace("xgboost", quietly = TRUE)}
+install.packages("xgboost")
+library(xgboost)
 y01_train <- as.numeric(y_train == "Older")
 
 xgb_params <- function(md) list(objective = "binary:logistic", max_depth = md, eta = 0.1, seed = 42)
